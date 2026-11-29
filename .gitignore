@@ -1,0 +1,28 @@
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Secretos y variables de entorno
+.env
+
+# Cache de Python y pruebas
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+
+# Base vectorial local, logs y salidas generadas
+chroma_db/
+vectorstore_ejemplo/
+logs/
+outputs/
+*.jsonl
+*.log
+
+# IDE y sistema operativo
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -18,3 +18,4 @@ chromadb
 
 python-pptx
 openpyxl
+dotenv
