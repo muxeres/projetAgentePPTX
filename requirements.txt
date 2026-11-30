@@ -19,3 +19,5 @@ chromadb
 python-pptx
 openpyxl
 dotenv
+
+nltk
