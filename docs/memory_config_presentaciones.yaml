@@ -1,0 +1,103 @@
+# Configuracion declarativa propia de la aplicacion, no un esquema nativo de LangGraph.
+# Validar con Pydantic y traducir a instancias y politicas reales en el orquestador.
+version: 1
+persistence:
+  checkpointer:
+    backend: postgresql
+    implementation: PostgresSaver
+    connection_env: AGENT_DATABASE_URL
+  store:
+    backend: postgresql
+    implementation: PostgresStore
+    connection_env: AGENT_DATABASE_URL
+    semantic_index_enabled: false
+  artifacts:
+    store_binary_outside_model_context: true
+    keep_source_hash_and_locator: true
+  retention:
+    checkpoint_days: null
+    project_days: null
+    require_explicit_retention_policy_before_production: true
+identity:
+  user_id_source: authenticated_principal
+  authorize_thread_and_project_on_every_call: true
+  thread_id: server_assigned_unique_per_conversation
+  project_id: validated_project_reference
+memory:
+  namespaces:
+    user_preferences: [tenant_id, user_id, preferences]
+    project_settings: [tenant_id, user_id, project_id, settings]
+    project_evidence: [tenant_id, user_id, project_id, evidence]
+    project_decisions: [tenant_id, user_id, project_id, decisions]
+    project_actions: [tenant_id, user_id, project_id, actions]
+    project_artifacts: [tenant_id, user_id, project_id, artifacts]
+    project_validations: [tenant_id, user_id, project_id, validations]
+  defaults:
+    response_language: es
+    emojis: false
+    mode: AUTO
+    preserve_unmodified_content: true
+    external_research: false
+    ask_only_material_questions: true
+  precedence:
+    - enforced_security_and_integrity_rules
+    - explicit_current_request
+    - active_project_settings_and_approved_decisions
+    - authorized_user_preferences
+    - application_defaults
+  write_policy:
+    user_preferences: explicit_user_authorization
+    project_settings: explicit_project_instruction_or_approval
+    evidence: verified_source_and_locator
+    decisions: explicit_user_approval_or_authorized_deterministic_rule
+    actions: observed_tool_result_only
+    validations: observed_test_result_only
+    retain_superseded_decisions: true
+    never_store_secrets: true
+    never_promote_inferences_to_facts: true
+    allow_model_to_propose_changes_only: true
+  retrieval:
+    strategy: exact_ids_and_metadata_first
+    semantic_search: optional_after_evaluation
+    deduplicate: true
+    restrict_to_authorized_namespace: true
+    include_relevant_active_decisions: true
+    reopen_original_for_literal_transfer: true
+    exclude_superseded_or_invalidated_items: true
+    preserve_conflicts: true
+    do_not_send_entire_history: true
+  action_reuse:
+    enabled: true
+    reusable_operations: [extract, inventory, compare, calculate, render, validate]
+    key_components: [tenant_id, user_id, project_id, operation, normalized_inputs_hash, source_hashes, tool_version, prompt_version, effective_requirements_hash]
+    reuse_only_if_success_verified: true
+    verify_output_exists_and_hash_matches: true
+    invalidate_on_dependency_change: true
+    external_side_effects: idempotency_key_and_execution_receipt
+    never_repeat_successful_side_effect_without_authorization: true
+human_in_the_loop:
+  pause_on_material_ambiguity: true
+  pause_on_material_conflict: true
+  pause_on_required_approval: true
+  reuse_valid_approved_answers: true
+  bind_approval_to_scope_and_version: true
+  require_question_id_on_resume: true
+  validate_human_response: true
+  separate_side_effects_from_interrupt_node: true
+  continue_unblocked_work_when_possible: true
+budget:
+  # Valores iniciales ilustrativos; ajustar al modelo, tarea y evaluaciones.
+  max_input_tokens_per_model_call: 12000
+  max_output_tokens_per_model_call: 2500
+  max_model_calls_per_run: 12
+  max_transient_retries: 2
+  max_cost_usd_per_run: null
+  require_explicit_cost_limit_before_production: true
+  count_tokens_with_model_compatible_counter: true
+  track_actual_cached_input_tokens: true
+  stable_prompt_prefix: true
+  load_only_active_node_prompt: true
+  on_exhaustion: return_partial_or_request_authorization
+observability:
+  log: [run_id, thread_id, project_id, node, prompt_version, model, input_tokens, output_tokens, cached_input_tokens, latency_ms, cost, tool_status, cache_hit, validation_status]
+  redact_secrets_and_sensitive_content: true
