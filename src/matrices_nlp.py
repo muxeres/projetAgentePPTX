@@ -1,0 +1,70 @@
+from collections import Counter
+from pathlib import Path
+import re
+
+import numpy as np
+import pandas as pd
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+from src.nlp_espanol import analizar_texto_es, cargar_prompts_desde_markdown
+
+
+def _stems_para_vectorizador(texto: str) -> list[str]:
+    return analizar_texto_es(
+        texto,
+        quitar_stopwords=True,
+        preservar_negaciones=True,
+    ).stems
+
+
+def matriz_similitud_coseno_prompts(ruta_md: str | Path) -> pd.DataFrame:
+    """Calcula la matriz de similitud coseno TF-IDF entre los prompts P01..P15."""
+    prompts = cargar_prompts_desde_markdown(ruta_md)
+    if not prompts:
+        raise ValueError(f"No se encontraron prompts P01..P15 en {ruta_md}")
+
+    etiquetas = list(prompts.keys())
+    cuerpos = [re.sub(r"\{\{.*?\}\}", "", cuerpo) for _, cuerpo in prompts.values()]
+
+    vectorizador = TfidfVectorizer(
+        tokenizer=_stems_para_vectorizador,
+        token_pattern=None,
+        ngram_range=(1, 2),
+    )
+    matriz_tfidf = vectorizador.fit_transform(cuerpos)
+    similitud = np.round(cosine_similarity(matriz_tfidf), 4)
+
+    return pd.DataFrame(similitud, index=etiquetas, columns=etiquetas)
+
+
+def matriz_coocurrencia_lexica(
+    textos: list[str],
+    ventana: int = 2,
+    top_n: int = 15,
+) -> pd.DataFrame:
+    """Construye la matriz simetrica de coocurrencia lexica para los top_n tokens."""
+    secuencias = [
+        analizar_texto_es(t, quitar_stopwords=True, preservar_negaciones=True).tokens_filtrados
+        for t in textos
+    ]
+
+    conteo_global = Counter(tok for seq in secuencias for tok in seq)
+    vocabulario = [tok for tok, _ in conteo_global.most_common(top_n)]
+    indice = {tok: i for i, tok in enumerate(vocabulario)}
+
+    matriz = np.zeros((len(vocabulario), len(vocabulario)), dtype=int)
+    for seq in secuencias:
+        for pos, tok in enumerate(seq):
+            if tok not in indice:
+                continue
+            i = indice[tok]
+            fin = min(len(seq), pos + ventana + 1)
+            for vecino_pos in range(pos + 1, fin):
+                vecino = seq[vecino_pos]
+                if vecino in indice and vecino != tok:
+                    j = indice[vecino]
+                    matriz[i, j] += 1
+                    matriz[j, i] += 1
+
+    return pd.DataFrame(matriz, index=vocabulario, columns=vocabulario)
