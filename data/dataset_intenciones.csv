@@ -1,0 +1,71 @@
+texto,clase
+"Completa esta plantilla sin modificarla.",ESTRICTO
+"Rellena los campos del pptx respetando el diseño original.",ESTRICTO
+"Inserta los KPIs en la plantilla sin cambiar tipografía ni colores.",ESTRICTO
+"Transfiere el texto literal a los placeholders existentes.",ESTRICTO
+"Llena las diapositivas sin agregar ni eliminar formas.",ESTRICTO
+"Usa esta plantilla base y no alteres la geometría de los cuadros.",ESTRICTO
+"Completa el deck corporativo preservando el layout exacto.",ESTRICTO
+"Carga los datos del Excel en la plantilla sin resumir ni truncar.",ESTRICTO
+"Puebla los espacios vacíos del archivo pptx tal cual está.",ESTRICTO
+"Rellena el formato oficial sin tocar encabezados ni fondos.",ESTRICTO
+"Crea una presentación nueva.",CREACION
+"Diseña desde cero un deck ejecutivo para el comité de dirección.",CREACION
+"Arma una presentación nueva sobre sostenibilidad y energía.",CREACION
+"Genera una propuesta de diapositivas desde cero con estas fuentes.",CREACION
+"Construye una presentación completa para exponer los resultados del trimestre.",CREACION
+"Prepara un deck nuevo orientado a inversores con narrativa clara.",CREACION
+"Elabora una presentación original para la capacitación del equipo.",CREACION
+"Diseña las láminas desde cero a partir del informe en markdown.",CREACION
+"Crea un borrador nuevo de 8 diapositivas para la reunión anual.",CREACION
+"Genera una presentación desde cero enfocada en eficiencia operacional.",CREACION
+"Corrige únicamente la diapositiva 4.",REVISION
+"Actualiza solo el título de la lámina 2 sin tocar lo demás.",REVISION
+"Cambia el porcentaje de la tercera diapositiva por el valor corregido.",REVISION
+"Ajusta únicamente el cuadro de conclusiones en la última lámina.",REVISION
+"Modifica solo el texto del subtítulo en la portada.",REVISION
+"Reemplaza la cifra de ahorro en la diapositiva 5 y conserva el resto.",REVISION
+"Edita exclusivamente el resumen ejecutivo de la lámina 1.",REVISION
+"Corrige el error tipográfico en el gráfico de la diapositiva 3.",REVISION
+"Actualiza nada más la fecha en la portada sin reconstruir el archivo.",REVISION
+"Cambia únicamente la viñeta final de la diapositiva 6.",REVISION
+"Verifica si existen errores.",AUDITORIA
+"Audita la presentación generada y reporta problemas de geometría.",AUDITORIA
+"Revisa si hay desbordamientos de texto o campos sin completar.",AUDITORIA
+"Inspecciona el archivo pptx y valida la cobertura de asignaciones.",AUDITORIA
+"Comprueba que todas las cifras coincidan con el Excel de origen.",AUDITORIA
+"Ejecuta una revisión de integridad sin modificar la presentación.",AUDITORIA
+"Valida si algún placeholder quedó vacío o con texto truncado.",AUDITORIA
+"Haz un control de calidad completo del deck final.",AUDITORIA
+"Verifica que no se hayan alterado los estilos protegidos.",AUDITORIA
+"Genera un reporte de pruebas PASS y FAIL sobre el artefacto.",AUDITORIA
+"¿Qué información falta?",CONSULTAR
+"¿Qué fuentes respaldan la cifra de eficiencia del 92.4%?",CONSULTAR
+"Explícame qué datos contiene el archivo Excel de indicadores.",CONSULTAR
+"¿Cuántas diapositivas y placeholders tiene la plantilla actual?",CONSULTAR
+"Resume los hallazgos principales del documento sin editar archivos.",CONSULTAR
+"¿Dónde aparece mencionado el ahorro energético en las fuentes?",CONSULTAR
+"Compara las cifras del markdown con las de la hoja de cálculo.",CONSULTAR
+"¿Qué bloques fueron descartados por el filtro de seguridad?",CONSULTAR
+"Indícame qué requisitos aún no tienen evidencia suficiente.",CONSULTAR
+"¿Cuál es el periodo cubierto por los reportes cargados?",CONSULTAR
+"Recuerda que no debes utilizar emojis.",CONFIGURAR
+"Configura el idioma de salida en español para este proyecto.",CONFIGURAR
+"Guarda mi preferencia de tono técnico y sin relleno promocional.",CONFIGURAR
+"Cambia el modo por defecto del proyecto a estricto.",CONFIGURAR
+"Desactiva la investigación externa para todas las ejecuciones.",CONFIGURAR
+"Establece que siempre preguntes solo por bloqueos materiales.",CONFIGURAR
+"Actualiza la configuración para conservar contenido no modificado.",CONFIGURAR
+"Define que las respuestas de este hilo sean breves y sin adornos.",CONFIGURAR
+"Guarda como regla del proyecto citar siempre archivo y localizador.",CONFIGURAR
+"Ajusta mis preferencias para no truncar textos automáticamente.",CONFIGURAR
+"Mantén la opción que aprobamos anteriormente.",RECUPERAR_MEMORIA
+"Usa la misma decisión que tomamos en la ejecución pasada.",RECUPERAR_MEMORIA
+"Aplica el criterio que ya validé para los indicadores de Q4.",RECUPERAR_MEMORIA
+"Reutiliza el mapeo aprobado en la sesión anterior.",RECUPERAR_MEMORIA
+"Conserva la preferencia que registramos la semana pasada.",RECUPERAR_MEMORIA
+"Retoma las respuestas pendientes que dejé aprobadas en el hilo.",RECUPERAR_MEMORIA
+"No vuelvas a preguntar, usa la fuente que ya elegimos antes.",RECUPERAR_MEMORIA
+"Aplica nuevamente la resolución previa sobre el conflicto de fechas.",RECUPERAR_MEMORIA
+"Recupera el estado aprobado del proyecto antes de continuar.",RECUPERAR_MEMORIA
+"Sigue con la configuración vigente que confirmé anteriormente.",RECUPERAR_MEMORIA

@@ -21,3 +21,6 @@ openpyxl
 dotenv
 
 nltk
+
+scikit-learn
+pandas
