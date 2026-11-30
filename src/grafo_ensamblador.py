@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from typing import TypedDict
@@ -33,6 +34,11 @@ from src.pptx_writer import aplicar_plan_estricto
 from src.prevencion_prompt_inyection import IntentoDeInyeccionError, detectar_inyeccion
 from src.prompts.banco import PROMPT_P06_MAPEO_ESTRICTO, PROMPT_SISTEMA_ESTRICTO
 
+VERSION_PROMPT_P06 = "v1.0.0"
+HUELLA_PROMPT_P06 = hashlib.sha256(
+    (PROMPT_SISTEMA_ESTRICTO + "\n---\n" + PROMPT_P06_MAPEO_ESTRICTO).encode("utf-8")
+).hexdigest()[:12]
+
 
 class EstadoEnsamblaje(TypedDict, total=False):
     idea_central: str
@@ -41,6 +47,9 @@ class EstadoEnsamblaje(TypedDict, total=False):
     ruta_salida: str
     coleccion: str
     k_rag: int
+    estado_indice: str
+    prompt_version: str
+    prompt_huella: str
     inventario: dict
     descartados_seguridad: list[dict]
     contexto_rag: str
@@ -78,19 +87,33 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     with medir_etapa(tiempos, "inspeccion_pptx"):
         inventario: InventarioPPTX = inspeccionar_plantilla(estado["ruta_plantilla"])
 
+    estado_indice = "indice_reutilizado"
     with medir_etapa(tiempos, "ingesta_y_indexado"):
         docs, descartados = cargar_fuentes_seguras(estado["rutas_fuentes"])
         splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
         chunks = splitter.split_documents(docs)
         ids = [f"{c.metadata['evidencia_id']}_{i}" for i, c in enumerate(chunks)]
+
         embeddings = GoogleGenerativeAIEmbeddings(model=MODELO_EMBEDDINGS)
         vs = Chroma(
             collection_name=estado.get("coleccion", "pptx_rag"),
             embedding_function=embeddings,
             persist_directory=str(CHROMA_DIR),
         )
-        if chunks:
-            vs.add_documents(documents=chunks, ids=ids)
+
+        ids_existentes = set(vs.get().get("ids", []))
+        chunks_nuevos = []
+        ids_nuevos = []
+        for chunk, cid in zip(chunks, ids):
+            if cid not in ids_existentes:
+                chunks_nuevos.append(chunk)
+                ids_nuevos.append(cid)
+
+        if chunks_nuevos:
+            vs.add_documents(documents=chunks_nuevos, ids=ids_nuevos)
+            estado_indice = "indice_creado" if not ids_existentes else "indice_actualizado"
+        else:
+            estado_indice = "indice_reutilizado"
 
         retriever = vs.as_retriever(search_kwargs={"k": estado.get("k_rag", 5)})
         recuperados = retriever.invoke(
@@ -108,6 +131,9 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         citas[ev_id] = f"{fuente} ({loc})"
 
     return {
+        "estado_indice": estado_indice,
+        "prompt_version": VERSION_PROMPT_P06,
+        "prompt_huella": HUELLA_PROMPT_P06,
         "inventario": inventario.model_dump(),
         "descartados_seguridad": descartados,
         "contexto_rag": "\n\n".join(lineas),
@@ -120,7 +146,6 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     tiempos = dict(estado.get("tiempos_ms", {}))
     modelo = ChatGoogleGenerativeAI(
         model=MODELO_LLM,
-        temperature=0,
         timeout=LLM_TIMEOUT_SEGUNDOS,
         max_retries=LLM_MAX_REINTENTOS,
     ).with_structured_output(PlanMapeoStrict, include_raw=True)
@@ -199,10 +224,15 @@ def nodo_escribir_y_auditar(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
 
     guardar_metrica_ejecucion(
         {
-            "idea_central": estado["idea_central"],
+            "trace_id": trace_id_var.get(),
+            "idea_central_len": len(estado.get("idea_central", "")),
+            "estado_indice": estado.get("estado_indice", "desconocido"),
+            "prompt_version": estado.get("prompt_version", VERSION_PROMPT_P06),
+            "prompt_huella": estado.get("prompt_huella", HUELLA_PROMPT_P06),
             "ruta_salida": estado["ruta_salida"],
             "estado_final": reporte.estado_final,
             "cobertura_pct": reporte.cobertura_pct,
+            "n_fuentes_citadas": len(estado.get("citas_disponibles", {})),
             "tiempos_ms": tiempos,
             "uso_tokens": estado.get("uso_tokens", {}),
             "costo_usd": estado.get("costo_usd", 0.0),
@@ -259,3 +289,10 @@ def ejecutar_ensamblaje(
 
 def reanudar_supervision(app, config: dict, aprobar: bool):
     return app.invoke(Command(resume=aprobar), config=config)
+
+
+def reanudar_supervision_por_thread(app, thread_id: str, aprobar: bool):
+    if not thread_id or not thread_id.strip():
+        raise ValueError("thread_id no puede estar vacio.")
+    config = {"configurable": {"thread_id": thread_id.strip()}}
+    return app.invoke(Command(resume=bool(aprobar)), config=config)

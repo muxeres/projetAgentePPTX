@@ -57,7 +57,12 @@ def main() -> None:
     print(f"PPTX generado     : {salida.resolve()}")
     print(f"ChromaDB          : {Path('chroma_db').resolve()}")
     print(f"Logs              : {Path('logs').resolve()}")
-
+    
+    citas = resultado.get("citas_disponibles", {})
+    assert citas, "La ejecucion debe citar al menos una fuente verificada."
+    print(f"Estado del indice : {resultado.get('estado_indice')}")
+    print(f"Prompt version    : {resultado.get('prompt_version')} ({resultado.get('prompt_huella')})")
+    print(f"Fuentes citadas   : {sorted(set(citas.values()))}")
 
 if __name__ == "__main__":
     main()
