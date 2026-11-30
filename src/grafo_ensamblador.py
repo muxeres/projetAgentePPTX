@@ -23,6 +23,7 @@ from src.esquemas_pptx import InventarioPPTX, PlanMapeoStrict, ReporteAuditoriaP
 from src.ingesta_documentos import cargar_fuentes_seguras
 from src.observabilidad_rag import (
     HandlerDeTrazabilidad,
+    calcular_costo_usd,
     guardar_metrica_ejecucion,
     medir_etapa,
     trace_id_var,
@@ -48,6 +49,25 @@ class EstadoEnsamblaje(TypedDict, total=False):
     aprobado_humano: bool
     reporte_auditoria: dict
     tiempos_ms: dict[str, float]
+    uso_tokens: dict[str, int]
+    costo_usd: float
+
+
+def _extraer_uso_tokens(raw_msg: object) -> dict[str, int]:
+    """Extrae contadores de tokens desde AIMessage.usage_metadata de forma segura."""
+    usage = getattr(raw_msg, "usage_metadata", None) or {}
+    detalles_entrada = usage.get("input_token_details") or {}
+    input_tokens = int(usage.get("input_tokens", 0) or 0)
+    output_tokens = int(usage.get("output_tokens", 0) or 0)
+    cached_tokens = int(detalles_entrada.get("cache_read", 0) or 0)
+    total_tokens = int(usage.get("total_tokens", input_tokens + output_tokens) or 0)
+
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_input_tokens": cached_tokens,
+        "total_tokens": total_tokens,
+    }
 
 
 def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
@@ -62,10 +82,7 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         docs, descartados = cargar_fuentes_seguras(estado["rutas_fuentes"])
         splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
         chunks = splitter.split_documents(docs)
-        ids = [
-            f"{c.metadata['evidencia_id']}_{i}"
-            for i, c in enumerate(chunks)
-        ]
+        ids = [f"{c.metadata['evidencia_id']}_{i}" for i, c in enumerate(chunks)]
         embeddings = GoogleGenerativeAIEmbeddings(model=MODELO_EMBEDDINGS)
         vs = Chroma(
             collection_name=estado.get("coleccion", "pptx_rag"),
@@ -106,7 +123,7 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         temperature=0,
         timeout=LLM_TIMEOUT_SEGUNDOS,
         max_retries=LLM_MAX_REINTENTOS,
-    ).with_structured_output(PlanMapeoStrict)
+    ).with_structured_output(PlanMapeoStrict, include_raw=True)
 
     mensajes = [
         SystemMessage(content=PROMPT_SISTEMA_ESTRICTO),
@@ -120,14 +137,28 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     ]
 
     with medir_etapa(tiempos, "mapeo_llm_p06"):
-        plan: PlanMapeoStrict = modelo.invoke(
+        respuesta_cruda = modelo.invoke(
             mensajes,
             config={"callbacks": [HandlerDeTrazabilidad()]},
         )
 
+    if respuesta_cruda.get("parsing_error") is not None:
+        raise ValueError(
+            f"Error al parsear PlanMapeoStrict: {respuesta_cruda['parsing_error']}"
+        )
+
+    plan: PlanMapeoStrict = respuesta_cruda["parsed"]
+    uso_tokens = _extraer_uso_tokens(respuesta_cruda.get("raw"))
+    costo_usd = calcular_costo_usd(
+        tokens_entrada=uso_tokens["input_tokens"],
+        tokens_salida=uso_tokens["output_tokens"],
+    )
+
     return {
         "plan_mapeo": plan.model_dump(),
         "tiempos_ms": tiempos,
+        "uso_tokens": uso_tokens,
+        "costo_usd": costo_usd,
     }
 
 
@@ -173,6 +204,8 @@ def nodo_escribir_y_auditar(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
             "estado_final": reporte.estado_final,
             "cobertura_pct": reporte.cobertura_pct,
             "tiempos_ms": tiempos,
+            "uso_tokens": estado.get("uso_tokens", {}),
+            "costo_usd": estado.get("costo_usd", 0.0),
             "descartados_seguridad": len(estado.get("descartados_seguridad", [])),
         }
     )
