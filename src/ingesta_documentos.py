@@ -12,12 +12,133 @@ from openpyxl.utils import get_column_letter
 def _hash_texto(texto: str) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:12]
 
-
 def _leer_texto_plano(ruta: Path) -> list[tuple[str, str]]:
-    contenido = ruta.read_text(encoding="utf-8")
-    bloques = [b.strip() for b in contenido.split("\n\n") if b.strip()]
-    return [(f"bloque_{i}", bloque) for i, bloque in enumerate(bloques, start=1)]
+    contenido = ruta.read_text(encoding="utf-8-sig")
 
+    bloques: list[tuple[str, str]] = []
+    lineas: list[str] = []
+    inicio = 0
+
+    for numero, linea in enumerate(
+        contenido.split("\n"), start=1
+    ):
+        if linea.strip():
+            if not lineas:
+                inicio = numero
+
+            lineas.append(linea)
+
+        elif lineas:
+            bloques.append(
+                (
+                    f"lineas:{inicio}-{numero - 1}",
+                    "\n".join(lineas),
+                )
+            )
+
+            lineas = []
+
+    if lineas:
+        fin = inicio + len(lineas) - 1
+
+        bloques.append(
+            (
+                f"lineas:{inicio}-{fin}",
+                "\n".join(lineas),
+            )
+        )
+
+    return bloques
+
+def _leer_markdown(ruta: Path) -> list[tuple[str, str]]:
+    contenido = ruta.read_text(encoding="utf-8-sig")
+    lineas = contenido.splitlines()
+
+    resultados: list[tuple[str, str]] = []
+    encabezados: list[tuple[int, int, str]] = []
+
+    inicio = 0
+    cerca: tuple[str, int] | None = None
+
+    def guardar_bloque(fin: int) -> None:
+        texto = "\n".join(lineas[inicio:fin])
+
+        if not texto.strip():
+            return
+
+        localizador = f"lineas:{inicio + 1}-{fin}"
+
+        padres = encabezados[:-1]
+
+        if padres:
+            localizador += "|encabezados:" + ",".join(
+                str(numero)
+                for _, numero, _ in padres
+            )
+
+            contexto = "\n".join(
+                f"Linea {numero}: {titulo}"
+                for _, numero, titulo in padres
+            )
+
+            texto = (
+                f"Contexto de encabezados anteriores:\n"
+                f"{contexto}\n\n"
+                f"Contenido de la seccion:\n{texto}"
+            )
+
+        resultados.append((localizador, texto))
+
+    for indice, linea in enumerate(lineas):
+        delimitador = re.match(
+            r"^ {0,3}(`{3,}|~{3,})(.*)$",
+            linea,
+        )
+
+        if cerca is not None:
+            if delimitador:
+                marca, resto = delimitador.groups()
+
+                if (
+                    marca[0] == cerca[0]
+                    and len(marca) >= cerca[1]
+                    and not resto.strip()
+                ):
+                    cerca = None
+
+            continue
+
+        if delimitador:
+            marca, resto = delimitador.groups()
+
+            if marca[0] != "`" or "`" not in resto:
+                cerca = (marca[0], len(marca))
+                continue
+
+        encabezado = re.match(
+            r"^ {0,3}(#{1,6})(?:[ \t]+|$)",
+            linea,
+        )
+
+        if encabezado is None:
+            continue
+
+        guardar_bloque(indice)
+
+        nivel = len(encabezado.group(1))
+
+        while encabezados and encabezados[-1][0] >= nivel:
+            encabezados.pop()
+
+        encabezados.append(
+            (nivel, indice + 1, linea)
+        )
+
+        inicio = indice
+
+    guardar_bloque(len(lineas))
+
+    return resultados
 
 def _leer_excel(ruta: Path) -> list[tuple[str, str]]:
     resultados: list[tuple[str, str]] = []
@@ -200,8 +321,11 @@ def cargar_fuentes_seguras(
 
         ext = ruta.suffix.lower()
 
-        if ext in {".txt", ".md"}:
+        if ext == ".txt":
             bloques = _leer_texto_plano(ruta)
+
+        elif ext == ".md":
+            bloques = _leer_markdown(ruta)
 
         elif ext == ".xlsx":
             bloques = _leer_excel(ruta)

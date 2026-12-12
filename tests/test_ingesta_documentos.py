@@ -159,3 +159,151 @@ def test_excel_evidencias_estables_entre_hojas(libro_excel):
         doc.metadata["fuente_id"]
         for doc in docs
     }) == 1
+
+def test_txt_conserva_lineas_indentacion_y_bom(tmp_path):
+    ruta = tmp_path / "documento.txt"
+
+    ruta.write_text(
+        "  Primera linea\n"
+        "Segunda linea\n"
+        " \n"
+        "\n"
+        "Ultima linea\n",
+        encoding="utf-8-sig",
+    )
+
+    docs, descartados = cargar_fuentes_seguras([ruta])
+
+    assert not descartados
+    assert len(docs) == 2
+
+    assert docs[0].metadata["localizador"] == "lineas:1-2"
+    assert docs[0].page_content == "  Primera linea\nSegunda linea"
+
+    assert docs[1].metadata["localizador"] == "lineas:5-5"
+    assert docs[1].page_content == "Ultima linea"
+
+
+def test_txt_textos_repetidos_tienen_identidad_propia(tmp_path):
+    ruta = tmp_path / "repeticiones.txt"
+
+    ruta.write_text(
+        "Indicador operacional\n\n"
+        "Indicador operacional\n",
+        encoding="utf-8",
+    )
+
+    docs, descartados = cargar_fuentes_seguras([ruta])
+
+    assert not descartados
+    assert len(docs) == 2
+
+    assert docs[0].page_content == docs[1].page_content
+
+    assert (
+        docs[0].metadata["hash_contenido"]
+        == docs[1].metadata["hash_contenido"]
+    )
+
+    assert (
+        docs[0].metadata["evidencia_id"]
+        != docs[1].metadata["evidencia_id"]
+    )
+
+
+def test_markdown_conserva_jerarquia_y_tablas(tmp_path):
+    ruta = tmp_path / "proyecto.md"
+
+    ruta.write_text(
+        "# Proyecto operacional\n"
+        "Descripcion general\n"
+        "## Medir\n"
+        "Evaluacion del proceso\n"
+        "### Indicadores\n"
+        "| Indicador | Resultado |\n"
+        "| --- | --- |\n"
+        "| Eficiencia | 92% |\n"
+        "## Analizar\n"
+        "Evaluacion de causas\n",
+        encoding="utf-8",
+    )
+
+    docs, descartados = cargar_fuentes_seguras([ruta])
+
+    assert not descartados
+    assert len(docs) == 4
+
+    indicadores = next(
+        doc for doc in docs
+        if doc.metadata["localizador"]
+        == "lineas:5-8|encabezados:1,3"
+    )
+
+    assert "# Proyecto operacional" in indicadores.page_content
+    assert "## Medir" in indicadores.page_content
+    assert "### Indicadores" in indicadores.page_content
+    assert "| Indicador | Resultado |" in indicadores.page_content
+    assert "| Eficiencia | 92% |" in indicadores.page_content
+
+    analizar = next(
+        doc for doc in docs
+        if doc.metadata["localizador"]
+        == "lineas:9-10|encabezados:1"
+    )
+
+    assert "## Analizar" in analizar.page_content
+    assert "# Proyecto operacional" in analizar.page_content
+    assert "## Medir" not in analizar.page_content
+
+
+@pytest.mark.parametrize("delimitador", ["```", "~~~"])
+def test_markdown_no_confunde_codigo_con_encabezados(
+    tmp_path,
+    delimitador,
+):
+    ruta = tmp_path / "manual.md"
+
+    ruta.write_text(
+        "# Manual\n"
+        "\n"
+        f"{delimitador}python\n"
+        "# Comentario de codigo\n"
+        f"{delimitador}\n"
+        "\n"
+        "## Resultado\n"
+        "Contenido final\n",
+        encoding="utf-8",
+    )
+
+    docs, descartados = cargar_fuentes_seguras([ruta])
+
+    assert not descartados
+    assert len(docs) == 2
+
+    assert "# Comentario de codigo" in docs[0].page_content
+    assert docs[0].metadata["localizador"] == "lineas:1-6"
+
+    assert docs[1].metadata["localizador"] == (
+        "lineas:7-8|encabezados:1"
+    )
+
+    assert "# Comentario de codigo" not in docs[1].page_content
+
+
+@pytest.mark.parametrize("extension", [".txt", ".md"])
+def test_documento_vacio_no_genera_evidencias(
+    tmp_path,
+    extension,
+):
+    ruta = tmp_path / f"vacio{extension}"
+
+    ruta.write_text(
+        "\n  \n\t\n",
+        encoding="utf-8",
+    )
+
+    docs, descartados = cargar_fuentes_seguras([ruta])
+
+    assert docs == []
+    assert descartados == []
+    
