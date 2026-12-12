@@ -14,9 +14,13 @@ from src.grafo_ensamblador import (
     nodo_supervision_humana,
     reanudar_supervision,
     reanudar_supervision_por_thread,
+    PLANTILLA_PROMPT_P06,
 )
 from src.ingesta_documentos import cargar_fuentes_seguras
-
+from src.prompts.banco import (
+    PROMPT_P06_MAPEO_ESTRICTO,
+    PROMPT_SISTEMA_ESTRICTO,
+)
 
 def _construir_subgrafo_hitl():
     grafo = StateGraph(EstadoEnsamblaje)
@@ -193,3 +197,24 @@ def test_gate2_rechazar_decision_invalida_en_nodo(
         nodo_supervision_humana(
             {"plan_mapeo": plan.model_dump()}
         )
+
+def test_gate2_chat_prompt_template_preserva_contenido() -> None:
+    variables = {
+        "idea_central": "Reporte operacional Q4",
+        "inventario_json": '{"slots": []}',
+        "contexto_rag": "Eficiencia global del 92.4%.",
+    }
+
+    mensajes = PLANTILLA_PROMPT_P06.format_messages(**variables)
+
+    assert len(mensajes) == 2
+
+    assert mensajes[0].type == "system"
+    assert mensajes[0].content == PROMPT_SISTEMA_ESTRICTO
+
+    assert mensajes[1].type == "human"
+    assert mensajes[1].content == (
+        PROMPT_P06_MAPEO_ESTRICTO.format(**variables)
+    )
+
+    assert set(PLANTILLA_PROMPT_P06.input_variables) == set(variables)

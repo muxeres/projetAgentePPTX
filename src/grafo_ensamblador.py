@@ -5,21 +5,16 @@ from typing import TypedDict
 import uuid
 
 from langchain_chroma import Chroma
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_core.messages import SystemMessage
+from langchain_core.prompts import ChatPromptTemplate #refactor
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from src.auditor_pptx import auditar_pptx_generado
-from src.config import (
-    CHROMA_DIR,
-    LLM_MAX_REINTENTOS,
-    LLM_TIMEOUT_SEGUNDOS,
-    MODELO_EMBEDDINGS,
-    MODELO_LLM,
-)
+from src.config import CHROMA_DIR
+from src.llm import obtener_modelo_chat, obtener_embeddings
 from src.esquemas_pptx import InventarioPPTX, PlanMapeoStrict, ReporteAuditoriaPPTX
 from src.ingesta_documentos import cargar_fuentes_seguras
 from src.observabilidad_rag import (
@@ -38,6 +33,12 @@ VERSION_PROMPT_P06 = "v1.0.0"
 HUELLA_PROMPT_P06 = hashlib.sha256(
     (PROMPT_SISTEMA_ESTRICTO + "\n---\n" + PROMPT_P06_MAPEO_ESTRICTO).encode("utf-8")
 ).hexdigest()[:12]
+PLANTILLA_PROMPT_P06 = ChatPromptTemplate.from_messages(
+    [
+        SystemMessage(content=PROMPT_SISTEMA_ESTRICTO),
+        ("human", PROMPT_P06_MAPEO_ESTRICTO),
+    ]
+)
 
 
 class EstadoEnsamblaje(TypedDict, total=False):
@@ -94,7 +95,7 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         chunks = splitter.split_documents(docs)
         ids = [f"{c.metadata['evidencia_id']}_{i}" for i, c in enumerate(chunks)]
 
-        embeddings = GoogleGenerativeAIEmbeddings(model=MODELO_EMBEDDINGS)
+        embeddings = obtener_embeddings()
         vs = Chroma(
             collection_name=estado.get("coleccion", "pptx_rag"),
             embedding_function=embeddings,
@@ -144,22 +145,19 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
 
 def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     tiempos = dict(estado.get("tiempos_ms", {}))
-    modelo = ChatGoogleGenerativeAI(
-        model=MODELO_LLM,
-        timeout=LLM_TIMEOUT_SEGUNDOS,
-        max_retries=LLM_MAX_REINTENTOS,
-    ).with_structured_output(PlanMapeoStrict, include_raw=True)
+    modelo = obtener_modelo_chat().with_structured_output(
+        PlanMapeoStrict,
+        include_raw=True,
+    )
 
-    mensajes = [
-        SystemMessage(content=PROMPT_SISTEMA_ESTRICTO),
-        HumanMessage(
-            content=PROMPT_P06_MAPEO_ESTRICTO.format(
-                idea_central=estado["idea_central"],
-                inventario_json=json.dumps(estado["inventario"], ensure_ascii=False),
-                contexto_rag=estado.get("contexto_rag", ""),
-            )
+    mensajes = PLANTILLA_PROMPT_P06.format_messages(
+        idea_central=estado["idea_central"],
+        inventario_json=json.dumps(
+            estado["inventario"],
+            ensure_ascii=False,
         ),
-    ]
+        contexto_rag=estado.get("contexto_rag", ""),
+    )
 
     with medir_etapa(tiempos, "mapeo_llm_p06"):
         respuesta_cruda = modelo.invoke(
