@@ -1,11 +1,13 @@
 import hashlib
+import json
 from pathlib import Path
-
 from langchain_core.documents import Document
 from openpyxl import load_workbook
-
 from src.prevencion_prompt_inyection import detectar_inyeccion
-
+import re
+from contextlib import ExitStack
+from decimal import Decimal
+from openpyxl.utils import get_column_letter
 
 def _hash_texto(texto: str) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:12]
@@ -18,51 +20,209 @@ def _leer_texto_plano(ruta: Path) -> list[tuple[str, str]]:
 
 
 def _leer_excel(ruta: Path) -> list[tuple[str, str]]:
-    wb = load_workbook(filename=str(ruta), data_only=True, read_only=True)
     resultados: list[tuple[str, str]] = []
-    try:
+
+    with ExitStack() as stack:
+        wb = load_workbook(
+            filename=str(ruta),
+            data_only=True,
+            read_only=True,
+            keep_links=False,
+        )
+        stack.callback(wb.close)
+
+        wb_formulas = load_workbook(
+            filename=str(ruta),
+            data_only=False,
+            read_only=True,
+            keep_links=False,
+        )
+        stack.callback(wb_formulas.close)
+
         for nombre_hoja in wb.sheetnames:
             ws = wb[nombre_hoja]
-            filas = list(ws.iter_rows(values_only=True))
-            if not filas:
-                continue
-            encabezados = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(filas[0], start=1)]
-            for idx_fila, fila in enumerate(filas[1:], start=2):
-                pares = [
-                    f"{encabezados[i]}: {str(val).strip()}"
-                    for i, val in enumerate(fila)
-                    if i < len(encabezados) and val is not None and str(val).strip()
-                ]
-                if pares:
-                    resultados.append((f"hoja:{nombre_hoja}|fila:{idx_fila}", " | ".join(pares)))
-    finally:
-        wb.close()
+            ws_formulas = wb_formulas[nombre_hoja]
+
+            referencias_columnas: dict[int, str] = {}
+            referencia_evaluada = False
+            fila_referencia = None
+
+            filas = zip(
+                ws.iter_rows(),
+                ws_formulas.iter_rows(),
+                strict=True,
+            )
+
+            for idx_fila, (fila, fila_formulas) in enumerate(
+                filas, start=1
+            ):
+                celdas = []
+
+                for idx_col, (celda, celda_formula) in enumerate(
+                    zip(fila, fila_formulas, strict=True),
+                    start=1,
+                ):
+                    valor = celda.value
+                    es_formula = celda_formula.data_type == "f"
+
+                    if not es_formula and (
+                        valor is None
+                        or (
+                            isinstance(valor, str)
+                            and not valor.strip()
+                        )
+                    ):
+                        continue
+
+                    celdas.append(
+                        (idx_col, celda, celda_formula)
+                    )
+
+                if not celdas:
+                    continue
+
+                if not referencia_evaluada and len(celdas) >= 2:
+                    referencia_evaluada = True
+
+                    if all(
+                        isinstance(celda.value, str)
+                        and original.data_type not in {"f", "e"}
+                        for _, celda, original in celdas
+                    ):
+                        nombres = [
+                            celda.value.strip()
+                            for _, celda, _ in celdas
+                        ]
+
+                        if len(set(n.casefold() for n in nombres)) == len(nombres):
+                            referencias_columnas = {
+                                idx: celda.value.strip()
+                                for idx, celda, _ in celdas
+                            }
+                            fila_referencia = idx_fila
+
+                pares: list[str] = []
+
+                for idx_col, celda, celda_formula in celdas:
+                    columna = get_column_letter(idx_col)
+                    coordenada = f"{columna}{idx_fila}"
+
+                    valor = celda.value
+                    formato = getattr(
+                        celda_formula,
+                        "number_format",
+                        None,
+                    )
+
+                    partes = [f"Celda {coordenada}"]
+
+                    referencia = referencias_columnas.get(idx_col)
+
+                    if referencia and idx_fila != fila_referencia:
+                        partes.append(
+                            f"Referencia inicial no confirmada: {referencia}"
+                        )
+
+                    if celda_formula.data_type == "f":
+                        partes.append("Origen: formula")
+
+                    if valor is None:
+                        partes.append(
+                            "Resultado de formula no disponible"
+                        )
+
+                    elif celda.data_type == "e":
+                        partes.append(f"Error de Excel: {valor}")
+
+                    else:
+                        partes.append(f"Valor: {valor}")
+
+                        if (
+                            isinstance(valor, (int, float))
+                            and not isinstance(valor, bool)
+                            and formato
+                            and re.fullmatch(
+                                r"0(?:\.0+)?%", formato
+                            )
+                        ):
+                            porcentaje = Decimal(str(valor)) * 100
+
+                            partes.append(
+                                f"Equivalencia porcentual: {porcentaje:f}%"
+                            )
+
+                    if formato and formato != "General":
+                        partes.append(
+                            f"Formato Excel: {formato}"
+                        )
+
+                    pares.append(" | ".join(partes))
+
+                resultados.append(
+                    (
+                        f"hoja:{nombre_hoja}|fila:{idx_fila}",
+                        "\n".join(pares),
+                    )
+                )
+
     return resultados
 
 
-def cargar_fuentes_seguras(rutas: list[str | Path]) -> tuple[list[Document], list[dict]]:
-    """
-    Carga archivos .txt, .md y .xlsx como Document con localizadores verificables.
-    Descarta bloques que disparen patrones de prompt injection.
-    """
+def cargar_fuentes_seguras(
+    rutas: list[str | Path],
+) -> tuple[list[Document], list[dict]]:
+    """Carga evidencias documentales con identidad y procedencia verificables."""
     documentos_seguros: list[Document] = []
     descartados: list[dict] = []
+    rutas_vistas: set[Path] = set()
 
     for ruta_raw in rutas:
-        ruta = Path(ruta_raw)
+        ruta = Path(ruta_raw).resolve()
+
         if not ruta.exists():
-            raise FileNotFoundError(f"Fuente no encontrada: {ruta}")
+            raise FileNotFoundError(
+                f"Fuente no encontrada: {ruta}"
+            )
+
+        if not ruta.is_file():
+            raise ValueError(
+                f"La fuente no es un archivo: {ruta}"
+            )
+
+        if ruta in rutas_vistas:
+            continue
+
+        rutas_vistas.add(ruta)
+
+        fuente_id = hashlib.sha256(
+            str(ruta).encode("utf-8")
+        ).hexdigest()
 
         ext = ruta.suffix.lower()
+
         if ext in {".txt", ".md"}:
             bloques = _leer_texto_plano(ruta)
+
         elif ext == ".xlsx":
             bloques = _leer_excel(ruta)
+
         else:
-            raise ValueError(f"Formato no soportado para ingesta: {ext}")
+            raise ValueError(
+                f"Formato no soportado para ingesta: {ext}"
+            )
 
         for localizador, texto in bloques:
-            patrones = detectar_inyeccion(texto)
+            if not texto.strip():
+                continue
+
+            contenido_validacion = "\n".join(
+                (ruta.name, localizador, texto)
+            )
+
+            patrones = detectar_inyeccion(
+                contenido_validacion
+            )
+
             if patrones:
                 descartados.append(
                     {
@@ -74,11 +234,23 @@ def cargar_fuentes_seguras(rutas: list[str | Path]) -> tuple[list[Document], lis
                 continue
 
             h = _hash_texto(texto)
+
+            identidad = json.dumps(
+                [fuente_id, localizador, texto],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+
+            evidencia_id = "ev_" + hashlib.sha256(
+                identidad.encode("utf-8")
+            ).hexdigest()
+
             documentos_seguros.append(
                 Document(
                     page_content=texto,
                     metadata={
-                        "evidencia_id": f"{ruta.stem}_{h}",
+                        "evidencia_id": evidencia_id,
+                        "fuente_id": fuente_id,
                         "fuente": ruta.name,
                         "localizador": localizador,
                         "hash_contenido": h,
