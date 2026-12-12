@@ -8,6 +8,8 @@ import re
 from contextlib import ExitStack
 from decimal import Decimal
 from openpyxl.utils import get_column_letter
+import pdfplumber
+from pdfplumber.utils.exceptions import PdfminerException
 
 def _hash_texto(texto: str) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()[:12]
@@ -288,6 +290,99 @@ def _leer_excel(ruta: Path) -> list[tuple[str, str]]:
 
     return resultados
 
+def _leer_pdf(ruta: Path) -> list[tuple[str, str]]:
+    resultados: list[tuple[str, str]] = []
+    paginas_sin_texto: list[int] = []
+
+    try:
+        with ruta.open("rb") as archivo:
+            with pdfplumber.open(archivo) as pdf:
+
+                for pagina in pdf.pages:
+                    numero = pagina.page_number
+
+                    try:
+                        texto = pagina.extract_text() or ""
+
+                        if not texto.strip():
+                            paginas_sin_texto.append(numero)
+                            continue
+
+                        resultados.append(
+                            (
+                                f"pagina:{numero}|texto",
+                                texto,
+                            )
+                        )
+
+                        tablas = sorted(
+                            pagina.find_tables(),
+                            key=lambda tabla: (
+                                tabla.bbox[1],
+                                tabla.bbox[0],
+                            ),
+                        )
+
+                        for idx_tabla, tabla in enumerate(
+                            tablas, start=1
+                        ):
+                            filas = tabla.extract()
+
+                            tiene_contenido = any(
+                                celda is not None
+                                and celda.strip()
+                                for fila in filas
+                                for celda in fila
+                            )
+
+                            if not tiene_contenido:
+                                continue
+
+                            texto_tabla = "\n".join(
+                                f"Fila {idx_fila}: "
+                                f"{json.dumps(fila, ensure_ascii=False)}"
+                                for idx_fila, fila in enumerate(
+                                    filas, start=1
+                                )
+                            )
+
+                            resultados.append(
+                                (
+                                    f"pagina:{numero}|tabla:{idx_tabla}",
+                                    texto_tabla,
+                                )
+                            )
+
+                    finally:
+                        pagina.close()
+
+    except PdfminerException as exc:
+        raise ValueError(
+            f"No se pudo procesar el PDF '{ruta.name}'. "
+            "El documento puede estar dañado, protegido "
+            "o tener una estructura incompatible."
+        ) from exc
+
+    if paginas_sin_texto:
+        numeros = ", ".join(
+            str(numero)
+            for numero in paginas_sin_texto
+        )
+
+        raise ValueError(
+            f"El PDF '{ruta.name}' contiene paginas "
+            f"sin texto extraible: {numeros}. "
+            "Requiere OCR o revision visual."
+        )
+
+    if not resultados:
+        raise ValueError(
+            f"El PDF '{ruta.name}' no contiene "
+            "evidencias textuales extraibles."
+        )
+
+    return resultados
+
 
 def cargar_fuentes_seguras(
     rutas: list[str | Path],
@@ -330,11 +425,13 @@ def cargar_fuentes_seguras(
         elif ext == ".xlsx":
             bloques = _leer_excel(ruta)
 
+        elif ext == ".pdf":
+            bloques = _leer_pdf(ruta)
+
         else:
             raise ValueError(
                 f"Formato no soportado para ingesta: {ext}"
             )
-
         for localizador, texto in bloques:
             if not texto.strip():
                 continue
