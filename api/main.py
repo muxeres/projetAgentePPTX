@@ -3,7 +3,7 @@ from pathlib import Path
 import uuid
 
 from fastapi import FastAPI, HTTPException, Request
-
+from api.errores import registrar
 from api.esquemas import (
     RespuestaClasificacion,
     RespuestaEnsamblaje,
@@ -17,7 +17,7 @@ from src.grafo_ensamblador import (
     reanudar_supervision_por_thread,
 )
 from src.observabilidad_rag import trace_id_var
-from src.prevencion_prompt_inyection import IntentoDeInyeccionError
+
 
 RUTA_DATASET_INTENCIONES = Path("data/dataset_intenciones.csv")
 
@@ -27,30 +27,50 @@ def _formatear_resultado_grafo(
     thread_id: str,
     trace_id: str,
 ) -> RespuestaEnsamblaje:
-    if "__interrupt__" in resultado:
-        raw_int = resultado["__interrupt__"]
-        detalle = raw_int[0].value if isinstance(raw_int, (list, tuple)) and raw_int else raw_int
+    raw_int = resultado.get("__interrupt__")
+
+    if raw_int:
+        detalle = (
+            raw_int[0].value
+            if isinstance(raw_int, (list, tuple))
+            else raw_int
+        )
+
         return RespuestaEnsamblaje(
             estado="PENDIENTE_SUPERVISION",
             thread_id=thread_id,
             trace_id=trace_id,
-            descartados_seguridad=len(resultado.get("descartados_seguridad", [])),
+            descartados_seguridad=len(
+                resultado.get("descartados_seguridad", [])
+            ),
             uso_tokens=resultado.get("uso_tokens", {}),
             costo_usd=float(resultado.get("costo_usd", 0.0) or 0.0),
             tiempos_ms=resultado.get("tiempos_ms", {}),
-            interrupcion=detalle if isinstance(detalle, dict) else {"detalle": str(detalle)},
+            interrupcion=(
+                detalle
+                if isinstance(detalle, dict)
+                else {"detalle": str(detalle)}
+            ),
         )
 
     reporte = resultado.get("reporte_auditoria") or {}
     estado_auditoria = reporte.get("estado_final", "BLOQUEADO")
-    estado_api = "BLOQUEADO" if estado_auditoria == "BLOQUEADO" else "COMPLETADO"
+
+    if estado_auditoria == "APROBABLE":
+        estado_api = "COMPLETADO"
+    elif estado_auditoria == "BORRADOR":
+        estado_api = "BORRADOR"
+    else:
+        estado_api = "BLOQUEADO"
 
     return RespuestaEnsamblaje(
         estado=estado_api,
         thread_id=thread_id,
         trace_id=trace_id,
         cobertura_pct=float(reporte.get("cobertura_pct", 0.0) or 0.0),
-        descartados_seguridad=len(resultado.get("descartados_seguridad", [])),
+        descartados_seguridad=len(
+            resultado.get("descartados_seguridad", [])
+        ),
         uso_tokens=resultado.get("uso_tokens", {}),
         costo_usd=float(resultado.get("costo_usd", 0.0) or 0.0),
         tiempos_ms=resultado.get("tiempos_ms", {}),
@@ -79,6 +99,8 @@ app = FastAPI(
 )
 
 
+registrar(app)
+
 @app.get("/salud")
 def salud(request: Request) -> dict[str, object]:
     return {
@@ -103,20 +125,20 @@ def ensamblar(solicitud: SolicitudEnsamblaje, request: Request) -> RespuestaEnsa
     token = trace_id_var.set(trace_id)
 
     try:
-        resultado = request.app.state.grafo.invoke(
-            {
-                "idea_central": solicitud.idea_central,
-                "ruta_plantilla": str(plantilla),
-                "rutas_fuentes": solicitud.rutas_fuentes,
-                "ruta_salida": solicitud.ruta_salida,
-            },
-            config={"configurable": {"thread_id": thread_id}},
-        )
-        return _formatear_resultado_grafo(resultado, thread_id=thread_id, trace_id=trace_id)
-    except IntentoDeInyeccionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error al ejecutar ensamblaje: {exc}") from exc
+            resultado = request.app.state.grafo.invoke(
+                {
+                    "idea_central": solicitud.idea_central,
+                    "ruta_plantilla": str(plantilla),
+                    "rutas_fuentes": solicitud.rutas_fuentes,
+                    "ruta_salida": solicitud.ruta_salida,
+                },
+                config={"configurable": {"thread_id": thread_id}},
+            )
+            return _formatear_resultado_grafo(
+                resultado,
+                thread_id=thread_id,
+                trace_id=trace_id,
+            )
     finally:
         trace_id_var.reset(token)
 
@@ -137,11 +159,9 @@ def supervision(
         )
         return _formatear_resultado_grafo(resultado, thread_id=thread_id, trace_id=trace_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
         raise HTTPException(
-            status_code=500,
-            detail=f"Error al reanudar supervision en thread '{thread_id}': {exc}",
+            status_code=400,
+            detail="Solicitud de supervision invalida.",
         ) from exc
     finally:
         trace_id_var.reset(token)

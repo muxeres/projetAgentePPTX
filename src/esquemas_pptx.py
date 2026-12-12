@@ -1,6 +1,5 @@
 from typing import Literal
-
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class SlotPPTX(BaseModel):
@@ -42,6 +41,28 @@ class PlanMapeoStrict(BaseModel):
     asignaciones: list[AsignacionCampo] = Field(default_factory=list)
     campos_sin_destino: list[str] = Field(default_factory=list)
     requiere_aprobacion_humana: bool = Field(default=False)
+
+    @field_validator("asignaciones")
+    @classmethod
+    def validar_asignaciones_unicas(
+        cls,
+        asignaciones: list[AsignacionCampo],
+    ) -> list[AsignacionCampo]:
+        destinos: set[tuple[int, int]] = set()
+
+        for asignacion in asignaciones:
+            destino = (asignacion.slide_idx, asignacion.shape_id)
+
+            if destino in destinos:
+                raise ValueError(
+                    f"Asignacion duplicada: "
+                    f"slide_idx={asignacion.slide_idx}, "
+                    f"shape_id={asignacion.shape_id}."
+                )
+
+            destinos.add(destino)
+
+        return asignaciones
 
 
 class ResultadoPruebaAuditoria(BaseModel):

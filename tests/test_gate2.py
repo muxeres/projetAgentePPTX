@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
@@ -12,6 +12,8 @@ from src.grafo_ensamblador import (
     VERSION_PROMPT_P06,
     nodo_escribir_y_auditar,
     nodo_supervision_humana,
+    reanudar_supervision,
+    reanudar_supervision_por_thread,
 )
 from src.ingesta_documentos import cargar_fuentes_seguras
 
@@ -98,6 +100,96 @@ def test_gate2_logs_sin_contenido_crudo(tmp_path: Path) -> None:
     lineas = [l for l in archivo_log.read_text(encoding="utf-8").splitlines() if l.strip()]
     if not lineas:
         return
-
     ultimo = json.loads(lineas[-1])
     assert "idea_central" not in ultimo
+
+@pytest.mark.parametrize(
+    "motivo_bloqueo, excede_capacidad",
+    [
+        ("Campo bloqueado", False),
+        (None, True),
+    ],
+)
+def test_gate2_supervision_obligatoria(
+    motivo_bloqueo: str | None,
+    excede_capacidad: bool,
+) -> None:
+    grafo = StateGraph(EstadoEnsamblaje)
+    grafo.add_node("supervision_humana", nodo_supervision_humana)
+    grafo.add_edge(START, "supervision_humana")
+    grafo.add_edge("supervision_humana", END)
+
+    app = grafo.compile(checkpointer=InMemorySaver())
+
+    plan = PlanMapeoStrict(
+        idea_central="Prueba de supervision obligatoria",
+        requiere_aprobacion_humana=False,
+        asignaciones=[
+            AsignacionCampo(
+                slide_idx=0,
+                shape_id=1,
+                texto_propuesto="Contenido de prueba",
+                motivo_bloqueo=motivo_bloqueo,
+                excede_capacidad=excede_capacidad,
+            )
+        ],
+    )
+
+    config = {
+        "configurable": {
+            "thread_id": "gate2-supervision-obligatoria"
+        }
+    }
+
+    pausado = app.invoke(
+        {"plan_mapeo": plan.model_dump()},
+        config=config,
+    )
+
+    assert "__interrupt__" in pausado
+
+    detalle = pausado["__interrupt__"][0].value
+
+    assert len(detalle["asignaciones_con_bloqueo"]) == 1
+
+    final = reanudar_supervision(app, config, True)
+
+    assert final["aprobado_humano"] is True
+
+
+@pytest.mark.parametrize("aprobar", ["False", "No", 1, None])
+def test_gate2_rechazar_aprobaciones_invalidas(aprobar) -> None:
+    config = {
+        "configurable": {
+            "thread_id": "gate2-decision-invalida"
+        }
+    }
+
+    with pytest.raises(ValueError, match="booleano"):
+        reanudar_supervision(None, config, aprobar)
+
+    with pytest.raises(ValueError, match="booleano"):
+        reanudar_supervision_por_thread(
+            None,
+            "gate2-decision-invalida",
+            aprobar,
+        )
+
+
+def test_gate2_rechazar_decision_invalida_en_nodo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = PlanMapeoStrict(
+        idea_central="Prueba de decision invalida",
+        requiere_aprobacion_humana=True,
+    )
+
+    monkeypatch.setattr(
+        "src.grafo_ensamblador.interrupt",
+        lambda _: "False",
+    )
+
+    with pytest.raises(ValueError, match="booleano"):
+        nodo_supervision_humana(
+            {"plan_mapeo": plan.model_dump()}
+        )

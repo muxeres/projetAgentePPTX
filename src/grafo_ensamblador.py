@@ -187,20 +187,29 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     }
 
 
-def nodo_supervision_humana(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
+def nodo_supervision_humana(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:  # impedir aprobaciones humanas involuntarias
     plan = PlanMapeoStrict.model_validate(estado["plan_mapeo"])
-    if not plan.requiere_aprobacion_humana:
+
+    asignaciones_con_bloqueo = [
+        a.model_dump()
+        for a in plan.asignaciones
+        if a.motivo_bloqueo or a.excede_capacidad
+    ]
+
+    if not plan.requiere_aprobacion_humana and not asignaciones_con_bloqueo:
         return {"aprobado_humano": True}
 
     decision = interrupt(
         {
-            "motivo": "Se detectaron bloqueos o desbordamientos en el mapeo P06.",
-            "asignaciones_con_bloqueo": [
-                a.model_dump() for a in plan.asignaciones if a.motivo_bloqueo or a.excede_capacidad
-            ],
+            "motivo": "El mapeo P06 requiere supervision humana.",
+            "asignaciones_con_bloqueo": asignaciones_con_bloqueo,
         }
     )
-    return {"aprobado_humano": bool(decision)}
+
+    if not isinstance(decision, bool):
+        raise ValueError("La decision debe ser un booleano.")
+
+    return {"aprobado_humano": decision}
 
 
 def nodo_escribir_y_auditar(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
@@ -286,13 +295,25 @@ def ejecutar_ensamblaje(
     finally:
         trace_id_var.reset(token)
 
-
 def reanudar_supervision(app, config: dict, aprobar: bool):
+    if not isinstance(aprobar, bool):
+        raise ValueError("La aprobacion debe ser un booleano.")
+
     return app.invoke(Command(resume=aprobar), config=config)
 
 
 def reanudar_supervision_por_thread(app, thread_id: str, aprobar: bool):
     if not thread_id or not thread_id.strip():
         raise ValueError("thread_id no puede estar vacio.")
+
     config = {"configurable": {"thread_id": thread_id.strip()}}
-    return app.invoke(Command(resume=bool(aprobar)), config=config)
+
+    return reanudar_supervision(app, config, aprobar)   
+"""Comportamiento esperado
+Decisión recibida	Antes	Después
+True	Aprobado	Aprobado
+False	Rechazado	Rechazado
+'False' Aprobado	Error
+'No'	Aprobado	Error
+1	    Aprobado	Error
+None	Rechazado	Error"""

@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import Literal
-
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 
 class SolicitudEnsamblaje(BaseModel):
@@ -29,11 +28,11 @@ class SolicitudEnsamblaje(BaseModel):
 
 
 class SolicitudSupervision(BaseModel):
-    aprobar: bool
+    aprobar: StrictBool
 
 
 class RespuestaEnsamblaje(BaseModel):
-    estado: Literal["COMPLETADO", "PENDIENTE_SUPERVISION", "BLOQUEADO"]
+    estado: Literal["COMPLETADO", "PENDIENTE_SUPERVISION", "BLOQUEADO", "BORRADOR"]
     thread_id: str
     trace_id: str
     cobertura_pct: float = 0.0

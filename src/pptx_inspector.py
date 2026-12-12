@@ -28,7 +28,7 @@ def inspeccionar_plantilla(ruta_pptx: str | Path) -> InventarioPPTX:
 
             es_ph = bool(shape.is_placeholder)
             ph_idx = shape.placeholder_format.idx if es_ph else None
-            texto_actual = shape.text_frame.text.strip()
+            texto_actual = shape.text_frame.text
 
             slots.append(
                 SlotPPTX(

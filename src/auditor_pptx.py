@@ -81,25 +81,49 @@ def auditar_pptx_generado(
         )
     )
 
-    esperadas = [a for a in plan.asignaciones if not a.motivo_bloqueo and a.texto_propuesto.strip()]
+    esperadas = [
+        a for a in plan.asignaciones
+        if a.texto_propuesto.strip()
+        or a.motivo_bloqueo
+        or a.excede_capacidad
+    ]
+
     insertadas = 0
+
     for asig in esperadas:
+        if asig.motivo_bloqueo or asig.excede_capacidad:
+            continue
+
+        if asig.slide_idx >= len(prs_out.slides):
+            continue
+
         slide = prs_out.slides[asig.slide_idx]
+
         for shape in slide.shapes:
             if shape.shape_id == asig.shape_id and shape.has_text_frame:
-                if asig.texto_propuesto.strip() in shape.text_frame.text:
+                if asig.texto_propuesto.strip() == shape.text_frame.text.strip():
                     insertadas += 1
                 break
 
-    cobertura = round((insertadas / len(esperadas)) * 100.0, 2) if esperadas else 100.0
+    total_esperadas = len(esperadas) + len(plan.campos_sin_destino)
+
+    cobertura = (
+        round((insertadas / total_esperadas) * 100.0, 2)
+        if total_esperadas
+        else 0.0
+    )
+
     pruebas.append(
         ResultadoPruebaAuditoria(
             nombre="cobertura_asignaciones",
-            estado="PASS" if cobertura == 100.0 else "FAIL",
-            detalle=f"Insertadas {insertadas}/{len(esperadas)} asignaciones ({cobertura}%).",
+            estado="PASS" if total_esperadas > 0 and insertadas == total_esperadas else "FAIL",
+            detalle=(
+                f"Verificadas {insertadas}/{total_esperadas} "
+                f"asignaciones ({cobertura}%). "
+                f"Campos sin destino: {len(plan.campos_sin_destino)}."
+            ),
         )
-    )
-
+    )   #Objetivo: corregir los falsos positivos de cobertura y sincronizar la auditoría con las restricciones del escritor.
     if errores or any(p.estado == "FAIL" for p in pruebas):
         estado_final = "BLOQUEADO" if errores else "BORRADOR"
     else:

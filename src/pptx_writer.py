@@ -1,6 +1,5 @@
 from pathlib import Path
 from pptx import Presentation
-
 from src.esquemas_pptx import PlanMapeoStrict
 
 
@@ -35,17 +34,33 @@ def aplicar_plan_estricto(
     """
     origen = Path(ruta_plantilla)
     destino = Path(ruta_salida)
+
     if not origen.exists():
         raise FileNotFoundError(f"Plantilla no encontrada: {origen}")
+
+    if origen.resolve() == destino.resolve() or (
+        destino.exists() and origen.samefile(destino)
+    ):
+        raise ValueError(
+            "La ruta de salida no puede sobrescribir la plantilla original."
+        )
 
     destino.parent.mkdir(parents=True, exist_ok=True)
     prs = Presentation(str(origen))
 
     mapa_por_slide: dict[int, dict[int, str]] = {}
+
     for asignacion in plan.asignaciones:
-        if asignacion.motivo_bloqueo or not asignacion.texto_propuesto.strip():
+        if (
+            asignacion.motivo_bloqueo
+            or asignacion.excede_capacidad
+            or not asignacion.texto_propuesto.strip()
+        ):
             continue
-        mapa_por_slide.setdefault(asignacion.slide_idx, {})[asignacion.shape_id] = asignacion.texto_propuesto
+
+        mapa_por_slide.setdefault(
+            asignacion.slide_idx, {}
+        )[asignacion.shape_id] = asignacion.texto_propuesto
 
     for slide_idx, asignaciones_slide in mapa_por_slide.items():
         if slide_idx >= len(prs.slides):
