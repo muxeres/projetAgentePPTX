@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import TypedDict
 import uuid
-
+from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate #refactor
@@ -13,7 +13,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from src.auditor_pptx import auditar_pptx_generado
-from src.config import CHROMA_DIR
+from src.config import CHROMA_DIR, MODELO_EMBEDDINGS
 from src.llm import obtener_modelo_chat, obtener_embeddings
 from src.esquemas_pptx import InventarioPPTX, PlanMapeoStrict, ReporteAuditoriaPPTX
 from src.ingesta_documentos import cargar_fuentes_seguras
@@ -39,7 +39,10 @@ PLANTILLA_PROMPT_P06 = ChatPromptTemplate.from_messages(
         ("human", PROMPT_P06_MAPEO_ESTRICTO),
     ]
 )
-
+VERSION_INDICE_RAG = "v2"
+CHUNK_SIZE = 400
+CHUNK_OVERLAP = 50
+TAMANO_LOTE_INDICE = 100
 
 class EstadoEnsamblaje(TypedDict, total=False):
     idea_central: str
@@ -79,6 +82,66 @@ def _extraer_uso_tokens(raw_msg: object) -> dict[str, int]:
         "total_tokens": total_tokens,
     }
 
+def _preparar_chunks(
+    documentos: list[Document],
+) -> list[Document]:
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+    )
+
+    chunks: list[Document] = []
+
+    for documento in documentos:
+        evidencia_id = documento.metadata["evidencia_id"]
+
+        fragmentos = splitter.split_documents(
+            [documento]
+        )
+
+        for numero, fragmento in enumerate(
+            fragmentos, start=1
+        ):
+            identidad = json.dumps(
+                [
+                    evidencia_id,
+                    numero,
+                    fragmento.page_content,
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+
+            chunk_id = "ck_" + hashlib.sha256(
+                identidad.encode("utf-8")
+            ).hexdigest()
+
+            fragmento.metadata["chunk_id"] = chunk_id
+            fragmento.metadata["chunk_numero"] = numero
+
+            chunks.append(fragmento)
+
+    return chunks
+
+
+def _nombre_coleccion_rag(coleccion_base: str) -> str:
+    configuracion = json.dumps(
+        [
+            coleccion_base,
+            VERSION_INDICE_RAG,
+            MODELO_EMBEDDINGS,
+            CHUNK_SIZE,
+            CHUNK_OVERLAP,
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    huella = hashlib.sha256(
+        configuracion.encode("utf-8")
+    ).hexdigest()[:32]
+
+    return f"pptx_rag_{VERSION_INDICE_RAG}_{huella}"
 
 def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     if detectar_inyeccion(estado["idea_central"]):
@@ -89,38 +152,131 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         inventario: InventarioPPTX = inspeccionar_plantilla(estado["ruta_plantilla"])
 
     estado_indice = "indice_reutilizado"
-    with medir_etapa(tiempos, "ingesta_y_indexado"):
-        docs, descartados = cargar_fuentes_seguras(estado["rutas_fuentes"])
-        splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
-        chunks = splitter.split_documents(docs)
-        ids = [f"{c.metadata['evidencia_id']}_{i}" for i, c in enumerate(chunks)]
 
-        embeddings = obtener_embeddings()
+    with medir_etapa(tiempos, "ingesta_y_indexado"):
+        docs, descartados = cargar_fuentes_seguras(
+            estado["rutas_fuentes"]
+        )
+
+        chunks = _preparar_chunks(docs)
+
+        if not chunks:
+            raise ValueError(
+                "No existen evidencias documentales validas "
+                "para realizar el ensamblaje."
+            )
+
+        chunks_por_id = {
+            chunk.metadata["chunk_id"]: chunk
+            for chunk in chunks
+        }
+
+        ids = list(chunks_por_id)
+        ids_activos = set(ids)
+
+        k = estado.get("k_rag", 5)
+
+        if type(k) is not int or k < 1:
+            raise ValueError(
+                "k_rag debe ser un entero positivo."
+            )
+
         vs = Chroma(
-            collection_name=estado.get("coleccion", "pptx_rag"),
-            embedding_function=embeddings,
+            collection_name=_nombre_coleccion_rag(
+                estado.get("coleccion", "pptx_rag")
+            ),
+            embedding_function=obtener_embeddings(),
             persist_directory=str(CHROMA_DIR),
         )
 
-        ids_existentes = set(vs.get().get("ids", []))
-        chunks_nuevos = []
-        ids_nuevos = []
-        for chunk, cid in zip(chunks, ids):
-            if cid not in ids_existentes:
-                chunks_nuevos.append(chunk)
-                ids_nuevos.append(cid)
+        ids_existentes: set[str] = set()
 
-        if chunks_nuevos:
-            vs.add_documents(documents=chunks_nuevos, ids=ids_nuevos)
-            estado_indice = "indice_creado" if not ids_existentes else "indice_actualizado"
-        else:
-            estado_indice = "indice_reutilizado"
+        for inicio in range(
+            0, len(ids), TAMANO_LOTE_INDICE
+        ):
+            lote = ids[
+                inicio:inicio + TAMANO_LOTE_INDICE
+            ]
 
-        retriever = vs.as_retriever(search_kwargs={"k": estado.get("k_rag", 5)})
-        recuperados = retriever.invoke(
-            estado["idea_central"],
-            config={"callbacks": [HandlerDeTrazabilidad()]},
+            resultado = vs.get(
+                ids=lote,
+                include=[],
+            )
+
+            ids_existentes.update(
+                resultado.get("ids", [])
+            )
+
+        ids_nuevos = [
+            cid for cid in ids
+            if cid not in ids_existentes
+        ]
+
+        for inicio in range(
+            0, len(ids_nuevos), TAMANO_LOTE_INDICE
+        ):
+            lote = ids_nuevos[
+                inicio:inicio + TAMANO_LOTE_INDICE
+            ]
+
+            vs.add_documents(
+                documents=[
+                    chunks_por_id[cid]
+                    for cid in lote
+                ],
+                ids=lote,
+            )
+
+        if ids_nuevos:
+            estado_indice = (
+                "indice_creado"
+                if not ids_existentes
+                else "indice_actualizado"
+            )
+
+        retriever = vs.as_retriever(
+            search_kwargs={
+                "k": min(k, len(ids)),
+                "filter": {
+                    "chunk_id": {
+                        "$in": ids,
+                    }
+                },
+            }
         )
+
+        resultados_rag = retriever.invoke(
+            estado["idea_central"],
+            config={
+                "callbacks": [HandlerDeTrazabilidad()]
+            },
+        )
+
+        recuperados: list[Document] = []
+
+        for documento in resultados_rag:
+            cid = documento.metadata.get("chunk_id")
+
+            if cid not in ids_activos:
+                raise RuntimeError(
+                    "RAG devolvio una evidencia "
+                    "fuera del alcance autorizado."
+                )
+
+            original = chunks_por_id[cid]
+
+            if documento.page_content != original.page_content:
+                raise RuntimeError(
+                    "Inconsistencia entre la evidencia "
+                    "indexada y la fuente actual."
+                )
+
+            recuperados.append(original)
+
+        if not recuperados:
+            raise ValueError(
+                "No se recuperaron evidencias validas."
+            )
 
     lineas: list[str] = []
     citas: dict[str, str] = {}
