@@ -43,6 +43,7 @@ VERSION_INDICE_RAG = "v2"
 CHUNK_SIZE = 400
 CHUNK_OVERLAP = 50
 TAMANO_LOTE_INDICE = 100
+MAX_CONTEXTO_RAG_CARACTERES = 24_000
 
 class EstadoEnsamblaje(TypedDict, total=False):
     idea_central: str
@@ -142,6 +143,64 @@ def _nombre_coleccion_rag(coleccion_base: str) -> str:
     ).hexdigest()[:32]
 
     return f"pptx_rag_{VERSION_INDICE_RAG}_{huella}"
+
+def _construir_contexto_rag(
+    documentos: list[Document],
+    recuperados: list[Document],
+) -> tuple[str, dict[str, str]]:
+    evidencias_por_id = {
+        documento.metadata["evidencia_id"]: documento
+        for documento in documentos
+    }
+
+    lineas: list[str] = []
+    citas: dict[str, str] = {}
+
+    caracteres = 0
+
+    for fragmento in recuperados:
+        evidencia_id = fragmento.metadata["evidencia_id"]
+
+        if evidencia_id in citas:
+            continue
+
+        evidencia = evidencias_por_id.get(evidencia_id)
+
+        if evidencia is None:
+            raise RuntimeError(
+                "La evidencia recuperada no pertenece "
+                "a las fuentes de la ejecucion actual."
+            )
+
+        fuente = evidencia.metadata["fuente"]
+        localizador = evidencia.metadata["localizador"]
+
+        bloque = (
+            f"[{evidencia_id}] "
+            f"({fuente} | {localizador}):\n"
+            f"{evidencia.page_content}"
+        )
+
+        caracteres += len(bloque)
+
+        if lineas:
+            caracteres += 2
+
+        if caracteres > MAX_CONTEXTO_RAG_CARACTERES:
+            raise ValueError(
+                "El contexto documental supera el limite "
+                "permitido. Se requiere una seleccion "
+                "mas especifica de evidencias."
+            )
+
+        lineas.append(bloque)
+
+        citas[evidencia_id] = (
+            f"{fuente} ({localizador})"
+        )
+
+    return "\n\n".join(lineas), citas
+
 
 def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     if detectar_inyeccion(estado["idea_central"]):
@@ -277,15 +336,11 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
             raise ValueError(
                 "No se recuperaron evidencias validas."
             )
-
-    lineas: list[str] = []
-    citas: dict[str, str] = {}
-    for doc in recuperados:
-        ev_id = doc.metadata.get("evidencia_id", "sin_id")
-        fuente = doc.metadata.get("fuente", "desconocida")
-        loc = doc.metadata.get("localizador", "")
-        lineas.append(f"[{ev_id}] ({fuente} | {loc}): {doc.page_content}")
-        citas[ev_id] = f"{fuente} ({loc})"
+        with medir_etapa(tiempos, "reconstruccion_contexto_rag"):
+            contexto_rag, citas = _construir_contexto_rag(
+            documentos=docs,
+            recuperados=recuperados,
+        )
 
     return {
         "estado_indice": estado_indice,
@@ -293,7 +348,7 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         "prompt_huella": HUELLA_PROMPT_P06,
         "inventario": inventario.model_dump(),
         "descartados_seguridad": descartados,
-        "contexto_rag": "\n\n".join(lineas),
+        "contexto_rag": contexto_rag,
         "citas_disponibles": citas,
         "tiempos_ms": tiempos,
     }

@@ -345,3 +345,172 @@ def test_rag_coleccion_depende_del_modelo_embeddings(
     assert nueva == grafo._nombre_coleccion_rag(
         "proyecto_prueba"
     )
+def test_contexto_rag_reconstruye_evidencias_sin_duplicados(
+    tmp_path,
+):
+    fuente_a = _crear_fuente(
+        tmp_path / "fuente_a.txt",
+        "Indicadores operacionales. " * 80
+        + "Resultado final: 97,3%.",
+    )
+
+    fuente_b = _crear_fuente(
+        tmp_path / "fuente_b.txt",
+        "Produccion total: 1500 unidades.",
+    )
+
+    docs, descartados = cargar_fuentes_seguras(
+        [fuente_a, fuente_b]
+    )
+
+    assert not descartados
+
+    evidencia_a, evidencia_b = docs
+
+    chunks_a = grafo._preparar_chunks([evidencia_a])
+    chunks_b = grafo._preparar_chunks([evidencia_b])
+
+    assert len(chunks_a) > 1
+
+    contexto, citas = grafo._construir_contexto_rag(
+        documentos=docs,
+        recuperados=[
+            chunks_b[0],
+            chunks_a[0],
+            chunks_a[1],
+        ],
+    )
+
+    id_a = evidencia_a.metadata["evidencia_id"]
+    id_b = evidencia_b.metadata["evidencia_id"]
+
+    assert evidencia_a.page_content in contexto
+    assert evidencia_b.page_content in contexto
+
+    assert contexto.count(f"[{id_a}]") == 1
+    assert contexto.count(f"[{id_b}]") == 1
+
+    assert list(citas) == [id_b, id_a]
+
+    assert contexto.index(f"[{id_b}]") < contexto.index(
+        f"[{id_a}]"
+    )
+
+
+def test_contexto_rag_rechaza_evidencia_ajena(tmp_path):
+    fuente_autorizada = _crear_fuente(
+        tmp_path / "autorizada.txt",
+        "Informacion del proyecto actual.",
+    )
+
+    fuente_ajena = _crear_fuente(
+        tmp_path / "ajena.txt",
+        "Informacion de otro proyecto.",
+    )
+
+    autorizados, _ = cargar_fuentes_seguras(
+        [fuente_autorizada]
+    )
+
+    ajenos, _ = cargar_fuentes_seguras(
+        [fuente_ajena]
+    )
+
+    chunks_ajenos = grafo._preparar_chunks(ajenos)
+
+    with pytest.raises(
+        RuntimeError,
+        match="no pertenece",
+    ):
+        grafo._construir_contexto_rag(
+            documentos=autorizados,
+            recuperados=chunks_ajenos,
+        )
+
+
+def test_contexto_rag_controla_limite_sin_truncar(
+    tmp_path,
+    monkeypatch,
+):
+    fuente_a = _crear_fuente(
+        tmp_path / "fuente_a.txt",
+        "Indicador operacional: 92,4%.",
+    )
+
+    fuente_b = _crear_fuente(
+        tmp_path / "fuente_b.txt",
+        "Meta operacional: 95%.",
+    )
+
+    docs, _ = cargar_fuentes_seguras(
+        [fuente_a, fuente_b]
+    )
+
+    chunks = grafo._preparar_chunks(docs)
+
+    contexto_original, citas_originales = (
+        grafo._construir_contexto_rag(
+            documentos=docs,
+            recuperados=chunks,
+        )
+    )
+
+    monkeypatch.setattr(
+        grafo,
+        "MAX_CONTEXTO_RAG_CARACTERES",
+        len(contexto_original),
+    )
+
+    contexto, citas = grafo._construir_contexto_rag(
+        documentos=docs,
+        recuperados=chunks,
+    )
+
+    assert contexto == contexto_original
+    assert citas == citas_originales
+
+    monkeypatch.setattr(
+        grafo,
+        "MAX_CONTEXTO_RAG_CARACTERES",
+        len(contexto_original) - 1,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="supera el limite",
+    ):
+        grafo._construir_contexto_rag(
+            documentos=docs,
+            recuperados=chunks,
+        )
+
+
+def test_rag_recupera_contenido_padre_completo(
+    tmp_path,
+    entorno_rag,
+):
+    embeddings, plantilla = entorno_rag
+
+    contenido = (
+        "PREFERENTE: Indicadores operacionales. " * 70
+        + "Resultado definitivo: 97,3%."
+    )
+
+    fuente = _crear_fuente(
+        tmp_path / "reporte.txt",
+        contenido,
+    )
+
+    resultado = grafo.nodo_ingesta_e_inventario(
+        _crear_estado(
+            plantilla,
+            [fuente],
+            k=1,
+        )
+    )
+
+    assert len(embeddings.documentos) > 1
+    assert len(embeddings.consultas) == 1
+
+    assert contenido in resultado["contexto_rag"]
+    assert len(resultado["citas_disponibles"]) == 1

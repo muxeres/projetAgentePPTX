@@ -1,5 +1,6 @@
 from pathlib import Path
-
+import pytest
+from src import nlp_espanol as nlp
 from src.nlp_espanol import (
     analizar_banco_prompts,
     analizar_texto_es,
@@ -54,3 +55,88 @@ def test_analizar_banco_prompts_extrae_nodos(tmp_path: Path) -> None:
     assert [r.nodo_id for r in reportes] == ["P01", "P06"]
     assert freq_global["sin"] == 2
     assert freq_global["no"] == 1
+
+def test_tokenizacion_tecnica_rag():
+    texto = (
+        "92,4% -5,2 25°C BR-03 ISO-9001 "
+        "m³/h produção não PGR.BREW.LAB 2026-12-12"
+    )
+
+    assert nlp.tokenizar_terminos_rag(texto) == [
+        "92,4%",
+        "-5,2",
+        "25°C",
+        "BR-03",
+        "ISO-9001",
+        "m³/h",
+        "produção",
+        "não",
+        "PGR.BREW.LAB",
+        "2026-12-12",
+    ]
+
+
+@pytest.mark.parametrize(
+    "singular, plural, prefijo",
+    [
+        ("operación", "operaciones", "es:"),
+        ("operação", "operações", "pt:"),
+    ],
+)
+def test_normalizacion_morfologica_bilingue(
+    singular,
+    plural,
+    prefijo,
+):
+    tokens_a = {
+        token
+        for token in nlp.normalizar_para_recuperacion(singular)
+        if token.startswith(prefijo)
+    }
+
+    tokens_b = {
+        token
+        for token in nlp.normalizar_para_recuperacion(plural)
+        if token.startswith(prefijo)
+    }
+
+    assert tokens_a
+    assert tokens_a == tokens_b
+
+
+def test_normalizacion_preserva_restricciones_y_acronimos():
+    tokens = nlp.normalizar_para_recuperacion(
+        "No sin nunca não sem BR-03 ISO 92,4%"
+    )
+
+    assert "lex:no" in tokens
+    assert "lex:sin" in tokens
+    assert "lex:nunca" in tokens
+    assert "lex:não" in tokens
+    assert "lex:sem" in tokens
+
+    assert "exacto:BR-03" in tokens
+    assert "exacto:ISO" in tokens
+    assert "lex:92,4%" in tokens
+
+
+def test_normalizacion_rag_sin_descargas(monkeypatch):
+    def bloquear_descarga(*args, **kwargs):
+        pytest.fail(
+            "La recuperacion no debe descargar recursos NLTK."
+        )
+
+    monkeypatch.setattr(
+        nlp.nltk,
+        "download",
+        bloquear_descarga,
+    )
+
+    assert nlp.normalizar_para_recuperacion(
+        "Indicadores de produção"
+    )
+
+
+def test_normalizacion_rag_texto_vacio():
+    assert nlp.tokenizar_terminos_rag("") == []
+    assert nlp.normalizar_para_recuperacion(" \n ") == []
