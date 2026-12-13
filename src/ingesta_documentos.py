@@ -408,66 +408,89 @@ def _formatear_fila(
 
 
 def _leer_csv(ruta: Path) -> list[tuple[str, str]]:
-    resultados = []
-
     with ruta.open(
         "r", encoding="utf-8-sig", newline=""
     ) as archivo:
-        muestra = archivo.read(8192)
 
-        if not muestra.strip():
-            return []
+        def leer_filas(delimitador):
+            archivo.seek(0)
 
-        archivo.seek(0)
-
-        try:
-            dialecto = csv.Sniffer().sniff(
-                muestra,
-                delimiters=",;\t|",
+            lector = csv.reader(
+                archivo,
+                delimiter=delimitador,
+                quotechar='"',
+                doublequote=True,
+                strict=True,
+                skipinitialspace=False,
             )
-        except csv.Error as exc:
-            if any(
-                separador in muestra
-                for separador in (",", ";", "\t", "|")
-            ):
-                raise ValueError(
-                    f"CSV ambiguo o irregular: {ruta.name}"
-                ) from exc
 
-            dialecto = csv.excel
+            while True:
+                inicio = lector.line_num + 1
 
-        lector = csv.reader(
-            archivo,
-            dialect=dialecto,
-            strict=True,
-            skipinitialspace=False,
-            doublequote=True,
-        )
+                try:
+                    fila = next(lector)
+                except StopIteration:
+                    break
 
-        primera = None
+                if fila and any(
+                    celda.strip() for celda in fila
+                ):
+                    yield inicio, lector.line_num, fila
 
-        while True:
-            inicio = lector.line_num + 1
+        candidatos = []
+        hay_conflicto = False
+        unicolumna = []
+
+        for delimitador in (",", ";", "\t", "|"):
+            ancho = None
 
             try:
-                fila = next(lector)
-            except StopIteration:
-                break
+                for _, _, fila in leer_filas(delimitador):
+                    columnas = len(fila)
 
-            if not fila or not any(
-                celda.strip() for celda in fila
-            ):
-                continue
+                    if columnas > 1:
+                        hay_conflicto = True
 
-            if primera is not None and len(fila) != len(primera):
-                raise ValueError(
-                    f"CSV con columnas inconsistentes: "
-                    f"{ruta.name}, linea {inicio}"
-                )
+                    if ancho is None:
+                        ancho = columnas
 
+                    elif columnas != ancho:
+                        hay_conflicto = True
+                        break
+
+                else:
+                    if ancho is not None and ancho > 1:
+                        candidatos.append(delimitador)
+
+                    elif ancho == 1:
+                        unicolumna.append(delimitador)
+
+            except csv.Error:
+                hay_conflicto = True
+
+        if len(candidatos) > 1 or (
+            not candidatos and hay_conflicto
+        ):
+            raise ValueError(
+                f"CSV ambiguo o irregular: {ruta.name}"
+            )
+
+        if not candidatos and not unicolumna:
+            return []
+
+        delimitador = (
+            candidatos[0]
+            if candidatos
+            else unicolumna[0]
+        )
+
+        resultados = []
+        primera = None
+
+        for inicio, fin, fila in leer_filas(delimitador):
             resultados.append(
                 (
-                    f"lineas:{inicio}-{lector.line_num}",
+                    f"lineas:{inicio}-{fin}",
                     _formatear_fila(fila, primera),
                 )
             )
@@ -475,7 +498,7 @@ def _leer_csv(ruta: Path) -> list[tuple[str, str]]:
             if primera is None:
                 primera = fila
 
-    return resultados
+        return resultados
 
 
 def _leer_json(ruta: Path) -> list[tuple[str, str]]:
