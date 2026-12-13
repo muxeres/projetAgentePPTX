@@ -7,6 +7,11 @@ from scripts.generar_datos_prueba import crear_plantilla_pptx
 from src import grafo_ensamblador as grafo
 from src.matrices_nlp import fusionar_rankings_rrf
 
+from langchain_core.documents import Document
+from pptx import Presentation
+from pptx.util import Inches
+
+from src import matrices_nlp as matrices
 
 class EmbeddingsDeterministas(Embeddings):
 
@@ -279,3 +284,320 @@ def test_fusion_rrf_rechaza_duplicados():
             ranking_vectorial=["a", "a"],
             ranking_lexico=["b"],
         )
+
+def _configurar_plantilla_inventario(plantilla: Path) -> None:
+    prs = Presentation()
+
+    for texto in ("BR-03", "BR-03", "", "BR-01"):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+
+        if texto:
+            shape = slide.shapes.add_textbox(
+                Inches(1),
+                Inches(1),
+                Inches(5),
+                Inches(1),
+            )
+            shape.text = texto
+
+    prs.save(str(plantilla))
+
+
+def _estado_por_inventario(
+    plantilla: Path,
+    fuentes: list[Path],
+) -> dict:
+    return {
+        "idea_central": "BR-01",
+        "ruta_plantilla": str(plantilla),
+        "rutas_fuentes": [
+            str(fuente) for fuente in fuentes
+        ],
+        "ruta_salida": str(
+            plantilla.parent / "salida.pptx"
+        ),
+        "coleccion": "pruebas_hibridas",
+        "k_rag": 2,
+        "usar_inventario_rag": True,
+    }
+
+
+def test_planificador_agrupa_consultas_inventario(
+    entorno_hibrido,
+):
+    plantilla = entorno_hibrido
+    _configurar_plantilla_inventario(plantilla)
+
+    inventario = grafo.inspeccionar_plantilla(plantilla)
+    original = inventario.model_dump()
+
+    consultas = grafo._planificar_consultas_inventario(
+        "BR-01",
+        inventario,
+    )
+
+    assert consultas == {
+        "BR-01": [2, 3],
+        "BR-03": [0, 1],
+    }
+
+    assert inventario.model_dump() == original
+
+
+def test_inventario_mejora_cobertura_sin_llamadas_adicionales(
+    entorno_hibrido,
+    monkeypatch,
+):
+    plantilla = entorno_hibrido
+    _configurar_plantilla_inventario(plantilla)
+
+    fuentes = [
+        _crear_fuente(
+            plantilla.parent, "a.txt", "VECTORA BR-01"
+        ),
+        _crear_fuente(
+            plantilla.parent, "b.txt", "VECTORB BR-02"
+        ),
+        _crear_fuente(
+            plantilla.parent, "c.txt", "VECTORC BR-03"
+        ),
+    ]
+
+    resultado_global = _ejecutar(
+        plantilla,
+        fuentes,
+        consulta="BR-01",
+        k=2,
+    )
+
+    ajustes_tfidf = []
+    consultas_vectoriales = []
+
+    fit_original = matrices.TfidfVectorizer.fit_transform
+    embed_original = EmbeddingsDeterministas.embed_query
+
+    def registrar_ajuste(self, *args, **kwargs):
+        ajustes_tfidf.append(1)
+        return fit_original(self, *args, **kwargs)
+
+    def registrar_consulta(self, texto):
+        consultas_vectoriales.append(texto)
+        return embed_original(self, texto)
+
+    def bloquear_llm():
+        pytest.fail(
+            "La recuperacion no debe invocar el modelo generativo."
+        )
+
+    monkeypatch.setattr(
+        matrices.TfidfVectorizer,
+        "fit_transform",
+        registrar_ajuste,
+    )
+
+    monkeypatch.setattr(
+        EmbeddingsDeterministas,
+        "embed_query",
+        registrar_consulta,
+    )
+
+    monkeypatch.setattr(
+        grafo,
+        "obtener_modelo_chat",
+        bloquear_llm,
+    )
+
+    resultado = grafo.nodo_ingesta_e_inventario(
+        _estado_por_inventario(plantilla, fuentes)
+    )
+
+    contexto_global = resultado_global["contexto_rag"]
+    contexto_inventario = resultado["contexto_rag"]
+
+    assert "VECTORC BR-03" not in contexto_global
+
+    assert "VECTORA BR-01" in contexto_inventario
+    assert "VECTORC BR-03" in contexto_inventario
+    assert "VECTORB BR-02" not in contexto_inventario
+
+    assert len(resultado["citas_disponibles"]) == 2
+    assert ajustes_tfidf == [1]
+    assert consultas_vectoriales == ["BR-01"]
+    assert resultado["estado_indice"] == "indice_reutilizado"
+
+
+def test_inventario_excluye_fuentes_retiradas(
+    entorno_hibrido,
+    monkeypatch,
+):
+    plantilla = entorno_hibrido
+    _configurar_plantilla_inventario(plantilla)
+
+    activa = _crear_fuente(
+        plantilla.parent,
+        "activa.txt",
+        "VECTORA BR-01",
+    )
+
+    retirada = _crear_fuente(
+        plantilla.parent,
+        "retirada.txt",
+        "VECTORC BR-03",
+    )
+
+    grafo.nodo_ingesta_e_inventario(
+        _estado_por_inventario(
+            plantilla, [activa, retirada]
+        )
+    )
+
+    recuperar_original = grafo.recuperar_lexicamente_multiple
+
+    def verificar_corpus(consultas, documentos, k):
+        assert len(documentos) == 1
+        assert list(documentos.values()) == [
+            "VECTORA BR-01"
+        ]
+
+        return recuperar_original(
+            consultas=consultas,
+            documentos=documentos,
+            k=k,
+        )
+
+    monkeypatch.setattr(
+        grafo,
+        "recuperar_lexicamente_multiple",
+        verificar_corpus,
+    )
+
+    resultado = grafo.nodo_ingesta_e_inventario(
+        _estado_por_inventario(plantilla, [activa])
+    )
+
+    assert "VECTORA BR-01" in resultado["contexto_rag"]
+    assert "VECTORC BR-03" not in resultado["contexto_rag"]
+    assert len(resultado["citas_disponibles"]) == 1
+
+
+def test_inventario_rechaza_fragmento_ajeno(
+    entorno_hibrido,
+    monkeypatch,
+):
+    plantilla = entorno_hibrido
+    _configurar_plantilla_inventario(plantilla)
+
+    fuente = _crear_fuente(
+        plantilla.parent,
+        "activa.txt",
+        "VECTORA BR-01",
+    )
+
+    def recuperar_invalido(consultas, documentos, k):
+        return {
+            consulta: (
+                [("ck_fuera_del_alcance", 1.0)]
+                if consulta == "BR-03"
+                else []
+            )
+            for consulta in consultas
+        }
+
+    monkeypatch.setattr(
+        grafo,
+        "recuperar_lexicamente_multiple",
+        recuperar_invalido,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Fragmento lexico fuera del alcance documental",
+    ):
+        grafo.nodo_ingesta_e_inventario(
+            _estado_por_inventario(plantilla, [fuente])
+        )
+
+
+def test_inventario_rechaza_configuracion_no_booleana(
+    entorno_hibrido,
+):
+    estado = _estado_por_inventario(
+        entorno_hibrido, []
+    )
+
+    estado["usar_inventario_rag"] = "True"
+
+    with pytest.raises(
+        ValueError,
+        match="usar_inventario_rag debe ser un booleano",
+    ):
+        grafo.nodo_ingesta_e_inventario(estado)
+
+
+def test_selector_deduplica_evidencias_padre():
+    chunks = {
+        cid: Document(
+            page_content=cid,
+            metadata={
+                "chunk_id": cid,
+                "evidencia_id": padre,
+            },
+        )
+        for cid, padre in [
+            ("a1", "ev_a"),
+            ("a2", "ev_a"),
+            ("b1", "ev_b"),
+            ("c1", "ev_c"),
+        ]
+    }
+
+    seleccionados = grafo._seleccionar_evidencias_por_cobertura(
+        ranking_global=["a1", "a2", "b1"],
+        rankings_locales={"BR-03": ["c1"]},
+        chunks_por_id=chunks,
+        k=3,
+    )
+
+    assert [
+        doc.metadata["evidencia_id"]
+        for doc in seleccionados
+    ] == ["ev_a", "ev_b", "ev_c"]
+
+
+def test_tfidf_multiple_equivale_a_recuperacion_individual():
+    documentos = {
+        "ev_1": "Indicadores BR-01",
+        "ev_2": "Indicadores BR-03",
+    }
+
+    consultas = ["BR-01", "BR-03", "BR-01", "", "ZZ-99"]
+
+    resultados = matrices.recuperar_lexicamente_multiple(
+        consultas,
+        documentos,
+    )
+
+    assert list(resultados) == [
+        "BR-01", "BR-03", "", "ZZ-99"
+    ]
+
+    for consulta in resultados:
+        individual = matrices.recuperar_lexicamente(
+            consulta,
+            documentos,
+        )
+
+        assert [
+            cid for cid, _ in resultados[consulta]
+        ] == [
+            cid for cid, _ in individual
+        ]
+
+        assert [
+            score for _, score in resultados[consulta]
+        ] == pytest.approx([
+            score for _, score in individual
+        ])
+
+    assert resultados[""] == []
+    assert resultados["ZZ-99"] == []

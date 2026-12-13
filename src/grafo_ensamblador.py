@@ -26,6 +26,7 @@ from src.observabilidad_rag import (
 )
 from src.matrices_nlp import (
     recuperar_lexicamente,
+    recuperar_lexicamente_multiple,
     fusionar_rankings_rrf,
 )
 from src.pptx_inspector import inspeccionar_plantilla
@@ -56,12 +57,14 @@ class EstadoEnsamblaje(TypedDict, total=False):
     ruta_salida: str
     coleccion: str
     k_rag: int
+    usar_inventario_rag: bool
     estado_indice: str
     prompt_version: str
     prompt_huella: str
     inventario: dict
     descartados_seguridad: list[dict]
     contexto_rag: str
+    metricas_contexto: dict[str, int | bool]
     citas_disponibles: dict[str, str]
     plan_mapeo: dict
     aprobado_humano: bool
@@ -147,6 +150,7 @@ def _nombre_coleccion_rag(coleccion_base: str) -> str:
     ).hexdigest()[:32]
 
     return f"pptx_rag_{VERSION_INDICE_RAG}_{huella}"
+
 
 def _planificar_consultas_inventario(
     idea_central: str,
@@ -300,7 +304,10 @@ def _construir_contexto_rag(
 def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
     if detectar_inyeccion(estado["idea_central"]):
         raise IntentoDeInyeccionError("Idea central bloqueada por patron de prompt injection.")
-
+    usar_inventario_rag = estado.get("usar_inventario_rag", False)
+    if type(usar_inventario_rag) is not bool:
+        raise ValueError("usar_inventario_rag debe ser un booleano.")
+    
     tiempos = dict(estado.get("tiempos_ms", {}))
     with medir_etapa(tiempos, "inspeccion_pptx"):
         inventario: InventarioPPTX = inspeccionar_plantilla(estado["ruta_plantilla"])
@@ -434,18 +441,43 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
             for cid, documento in chunks_por_id.items()
         }
 
-        resultados_lexicos = recuperar_lexicamente(
-            consulta=estado["idea_central"],
-            documentos=corpus_lexico,
-            k=k_candidatos,
-        )
+        rankings_locales: dict[str, list[str]] = {}
 
-        ranking_lexico = [
-            cid
-            for cid, _ in resultados_lexicos
-        ]
+        if usar_inventario_rag:
+            consultas = _planificar_consultas_inventario(
+                estado["idea_central"],
+                inventario,
+            )
 
-        if any(cid not in chunks_por_id for cid in ranking_lexico):
+            resultados_por_consulta = recuperar_lexicamente_multiple(
+                consultas=list(consultas),
+                documentos=corpus_lexico,
+                k=k_candidatos,
+            )
+
+            resultados_lexicos = resultados_por_consulta[
+                estado["idea_central"]
+            ]
+
+            rankings_locales = {
+                consulta: [cid for cid, _ in resultados]
+                for consulta, resultados in resultados_por_consulta.items()
+                if consulta != estado["idea_central"]
+            }
+        else:
+            resultados_lexicos = recuperar_lexicamente(
+                consulta=estado["idea_central"],
+                documentos=corpus_lexico,
+                k=k_candidatos,
+            )
+
+        ranking_lexico = [cid for cid, _ in resultados_lexicos]
+
+        if any(
+            cid not in chunks_por_id
+            for ranking in (ranking_lexico, *rankings_locales.values())
+            for cid in ranking
+        ):
             raise RuntimeError(
                 "Fragmento lexico fuera del alcance documental."
             )
@@ -454,21 +486,31 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         ranking_fusionado = fusionar_rankings_rrf(
             ranking_vectorial=ranking_vectorial,
             ranking_lexico=ranking_lexico,
-            k=k,
+            k=2 * k_candidatos if usar_inventario_rag else k,
             constante_rrf=60,
         )
 
-        recuperados = [
-            chunks_por_id[cid]
-            for cid, _ in ranking_fusionado
-        ]
+    with medir_etapa(tiempos, "seleccion_evidencias"):
+        if usar_inventario_rag:
+            recuperados = _seleccionar_evidencias_por_cobertura(
+                ranking_global=[cid for cid, _ in ranking_fusionado],
+                rankings_locales=rankings_locales,
+                chunks_por_id=chunks_por_id,
+                k=k,
+            )
+        else:
+            recuperados = [
+                chunks_por_id[cid]
+                for cid, _ in ranking_fusionado
+            ]
 
         if not recuperados:
             raise ValueError(
                 "No se recuperaron evidencias documentales validas."
             )
-        with medir_etapa(tiempos, "reconstruccion_contexto_rag"):
-            contexto_rag, citas = _construir_contexto_rag(
+
+    with medir_etapa(tiempos, "reconstruccion_contexto_rag"):
+        contexto_rag, citas = _construir_contexto_rag(
             documentos=docs,
             recuperados=recuperados,
         )
@@ -492,14 +534,32 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         include_raw=True,
     )
 
+    inventario_json = json.dumps(
+        estado["inventario"],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    contexto_rag = estado.get("contexto_rag", "")
+
     mensajes = PLANTILLA_PROMPT_P06.format_messages(
         idea_central=estado["idea_central"],
-        inventario_json=json.dumps(
-            estado["inventario"],
-            ensure_ascii=False,
-        ),
-        contexto_rag=estado.get("contexto_rag", ""),
+        inventario_json=inventario_json,
+        contexto_rag=contexto_rag,
     )
+
+    metricas_contexto: dict[str, int | bool] = {
+        "caracteres_inventario": len(inventario_json),
+        "caracteres_contexto_rag": len(contexto_rag),
+        "caracteres_texto_mensajes": sum(
+            len(mensaje.content)
+            for mensaje in mensajes
+            if isinstance(mensaje.content, str)
+        ),
+        "evidencias_disponibles": len(
+            estado.get("citas_disponibles", {})
+        ),
+    }
 
     with medir_etapa(tiempos, "mapeo_llm_p06"):
         respuesta_cruda = modelo.invoke(
@@ -513,7 +573,19 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
         )
 
     plan: PlanMapeoStrict = respuesta_cruda["parsed"]
-    uso_tokens = _extraer_uso_tokens(respuesta_cruda.get("raw"))
+    mensaje_crudo = respuesta_cruda.get("raw")
+
+    uso_tokens = _extraer_uso_tokens(mensaje_crudo)
+
+    metadatos_uso = getattr(
+        mensaje_crudo,
+        "usage_metadata",
+        None,
+    ) or {}
+
+    metricas_contexto["tokens_entrada_reportados"] = (
+        metadatos_uso.get("input_tokens") is not None
+    )
     costo_usd = calcular_costo_usd(
         tokens_entrada=uso_tokens["input_tokens"],
         tokens_salida=uso_tokens["output_tokens"],
@@ -521,6 +593,7 @@ def nodo_mapear_p06(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
 
     return {
         "plan_mapeo": plan.model_dump(),
+        "metricas_contexto": metricas_contexto,
         "tiempos_ms": tiempos,
         "uso_tokens": uso_tokens,
         "costo_usd": costo_usd,
@@ -582,6 +655,14 @@ def nodo_escribir_y_auditar(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
             "estado_final": reporte.estado_final,
             "cobertura_pct": reporte.cobertura_pct,
             "n_fuentes_citadas": len(estado.get("citas_disponibles", {})),
+            "modo_recuperacion": (
+                "inventario"
+                if estado.get("usar_inventario_rag", False)
+                else "global"
+            ),
+            "metricas_contexto": estado.get(
+                "metricas_contexto", {}
+            ),
             "tiempos_ms": tiempos,
             "uso_tokens": estado.get("uso_tokens", {}),
             "costo_usd": estado.get("costo_usd", 0.0),
