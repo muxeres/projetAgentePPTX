@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, Field, StrictBool, field_validator
-
+from pydantic import ConfigDict
 
 class SolicitudEnsamblaje(BaseModel):
     idea_central: str = Field(..., min_length=3, max_length=1500)
@@ -51,3 +51,35 @@ class SolicitudClasificacion(BaseModel):
 class RespuestaClasificacion(BaseModel):
     clase_predicha: str
     probabilidad: float | None = None
+
+class SolicitudEnsamblajeTrabajo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id_trabajo: str = Field(
+        strict=True,
+        min_length=32,
+        max_length=32,
+        pattern=r"^[0-9a-f]{32}$",
+    )
+
+    idea_central: str = Field(
+        strict=True,
+        min_length=3,
+        max_length=1500,
+    )
+
+    @field_validator("idea_central", mode="before")
+    @classmethod
+    def limpiar_idea(cls, valor):
+        return valor.strip() if isinstance(valor, str) else valor
+
+
+class RespuestaCargaArchivos(BaseModel):
+    id_trabajo: str = Field(
+        min_length=32,
+        max_length=32,
+        pattern=r"^[0-9a-f]{32}$",
+    )
+
+    plantilla: str
+    fuentes: list[str] = Field(min_length=1)
