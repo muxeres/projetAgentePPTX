@@ -4,6 +4,8 @@ from pathlib import Path
 from langchain_core.documents import Document
 from openpyxl import load_workbook
 from src.prevencion_prompt_inyection import detectar_inyeccion
+import csv
+import json
 import re
 from contextlib import ExitStack
 from decimal import Decimal
@@ -383,6 +385,388 @@ def _leer_pdf(ruta: Path) -> list[tuple[str, str]]:
 
     return resultados
 
+def _formatear_fila(
+    fila: list[str],
+    primera: list[str] | None = None,
+) -> str:
+    actual = json.dumps(
+        fila,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    if primera is None:
+        return f"Fila: {actual}"
+
+    referencia = json.dumps(
+        primera,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    return f"Primera fila: {referencia}\nFila: {actual}"
+
+
+def _leer_csv(ruta: Path) -> list[tuple[str, str]]:
+    resultados = []
+
+    with ruta.open(
+        "r", encoding="utf-8-sig", newline=""
+    ) as archivo:
+        muestra = archivo.read(8192)
+
+        if not muestra.strip():
+            return []
+
+        archivo.seek(0)
+
+        try:
+            dialecto = csv.Sniffer().sniff(
+                muestra,
+                delimiters=",;\t|",
+            )
+        except csv.Error as exc:
+            if any(
+                separador in muestra
+                for separador in (",", ";", "\t", "|")
+            ):
+                raise ValueError(
+                    f"CSV ambiguo o irregular: {ruta.name}"
+                ) from exc
+
+            dialecto = csv.excel
+
+        lector = csv.reader(
+            archivo,
+            dialect=dialecto,
+            strict=True,
+            skipinitialspace=False,
+            doublequote=True,
+        )
+
+        primera = None
+
+        while True:
+            inicio = lector.line_num + 1
+
+            try:
+                fila = next(lector)
+            except StopIteration:
+                break
+
+            if not fila or not any(
+                celda.strip() for celda in fila
+            ):
+                continue
+
+            if primera is not None and len(fila) != len(primera):
+                raise ValueError(
+                    f"CSV con columnas inconsistentes: "
+                    f"{ruta.name}, linea {inicio}"
+                )
+
+            resultados.append(
+                (
+                    f"lineas:{inicio}-{lector.line_num}",
+                    _formatear_fila(fila, primera),
+                )
+            )
+
+            if primera is None:
+                primera = fila
+
+    return resultados
+
+
+def _leer_json(ruta: Path) -> list[tuple[str, str]]:
+    class NumeroJSON(str):
+        pass
+
+    def pares_unicos(pares):
+        objeto = {}
+
+        for clave, valor in pares:
+            if clave in objeto:
+                raise ValueError(
+                    f"Clave JSON duplicada: {clave}"
+                )
+
+            objeto[clave] = valor
+
+        return objeto
+
+    def constante_invalida(valor):
+        raise ValueError(
+            f"Constante JSON invalida: {valor}"
+        )
+
+    def serializar(valor):
+        if isinstance(valor, NumeroJSON):
+            return str(valor)
+
+        if isinstance(valor, dict):
+            return "{" + ",".join(
+                json.dumps(clave, ensure_ascii=False)
+                + ":"
+                + serializar(dato)
+                for clave, dato in valor.items()
+            ) + "}"
+
+        if isinstance(valor, list):
+            return "[" + ",".join(
+                serializar(dato) for dato in valor
+            ) + "]"
+
+        return json.dumps(
+            valor,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+    def contiene_registros(valor):
+        if isinstance(valor, list):
+            return any(
+                isinstance(dato, (dict, list))
+                for dato in valor
+            )
+
+        if isinstance(valor, dict):
+            return any(
+                contiene_registros(dato)
+                for dato in valor.values()
+            )
+
+        return False
+
+    raiz = json.loads(
+        ruta.read_text(encoding="utf-8-sig"),
+        parse_int=NumeroJSON,
+        parse_float=NumeroJSON,
+        parse_constant=constante_invalida,
+        object_pairs_hook=pares_unicos,
+    )
+
+    resultados = []
+
+    def recorrer(
+        valor,
+        puntero: str,
+        contexto: tuple[str, ...] = (),
+    ):
+        localizador = f"json:${puntero}"
+
+        if isinstance(valor, dict) and contiene_registros(valor):
+            campos = {
+                clave: dato
+                for clave, dato in valor.items()
+                if not contiene_registros(dato)
+            }
+
+            if campos:
+                texto = serializar(campos)
+
+                resultados.append(
+                    (localizador, "\n".join((*contexto, texto)))
+                )
+
+                contexto = (
+                    *contexto,
+                    f"Contexto {localizador}: {texto}",
+                )
+
+            for clave, dato in valor.items():
+                if contiene_registros(dato):
+                    segmento = clave.replace(
+                        "~", "~0"
+                    ).replace("/", "~1")
+
+                    recorrer(
+                        dato,
+                        f"{puntero}/{segmento}",
+                        contexto,
+                    )
+
+        elif isinstance(valor, list) and contiene_registros(valor):
+            for indice, dato in enumerate(valor):
+                recorrer(
+                    dato,
+                    f"{puntero}/{indice}",
+                    contexto,
+                )
+
+        else:
+            resultados.append(
+                (
+                    localizador,
+                    "\n".join((*contexto, serializar(valor))),
+                )
+            )
+
+    recorrer(raiz, "")
+
+    return resultados
+
+
+def _leer_docx(ruta: Path) -> list[tuple[str, str]]:
+    from docx import Document as abrir_docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    resultados = []
+    documento = abrir_docx(str(ruta))
+    seccion = ""
+
+    def leer_tabla(tabla, localizador):
+        primera = None
+
+        for numero, fila in enumerate(tabla.rows, start=1):
+            celdas = list(fila.cells)
+            valores = [celda.text for celda in celdas]
+
+            lugar = f"{localizador}|fila:{numero}"
+
+            if any(valor.strip() for valor in valores):
+                contexto = (
+                    f"Seccion: {seccion}\n" if seccion else ""
+                )
+
+                resultados.append(
+                    (
+                        lugar,
+                        contexto + _formatear_fila(valores, primera),
+                    )
+                )
+
+                if primera is None:
+                    primera = valores
+
+            for columna, celda in enumerate(celdas, start=1):
+                for indice, anidada in enumerate(
+                    celda.tables, start=1
+                ):
+                    leer_tabla(
+                        anidada,
+                        f"{lugar}|columna:{columna}|tabla:{indice}",
+                    )
+
+    for numero, bloque in enumerate(
+        documento.iter_inner_content(), start=1
+    ):
+        localizador = f"bloque:{numero}"
+
+        if isinstance(bloque, Paragraph):
+            texto = bloque.text
+
+            if not texto.strip():
+                continue
+
+            if (
+                bloque.style
+                and (bloque.style.name or "").startswith("Heading ")
+            ):
+                seccion = texto
+
+            lugar = (
+                f"{localizador}|seccion:{seccion}"
+                if seccion else localizador
+            )
+
+            contexto = (
+                f"Seccion: {seccion}\n"
+                if seccion and seccion != texto else ""
+            )
+
+            resultados.append((lugar, contexto + texto))
+
+        elif isinstance(bloque, Table):
+            lugar = (
+                f"{localizador}|seccion:{seccion}"
+                if seccion else localizador
+            )
+
+            leer_tabla(bloque, f"{lugar}|tabla")
+
+    return resultados
+
+
+def _leer_pptx(ruta: Path) -> list[tuple[str, str]]:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    resultados = []
+    presentacion = Presentation(str(ruta))
+
+    def recorrer(shapes, localizador, titulo_texto):
+        for shape in shapes:
+            lugar = f"{localizador}|shape:{shape.shape_id}"
+
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                recorrer(
+                    shape.shapes,
+                    lugar,
+                    titulo_texto,
+                )
+
+            elif shape.has_table:
+                primera = None
+
+                for numero, fila in enumerate(
+                    shape.table.rows, start=1
+                ):
+                    valores = [
+                        celda.text for celda in fila.cells
+                    ]
+
+                    if any(valor.strip() for valor in valores):
+                        contexto = (
+                            f"Titulo: {titulo_texto}\n"
+                            if titulo_texto else ""
+                        )
+
+                        resultados.append(
+                            (
+                                f"{lugar}|fila:{numero}",
+                                contexto + _formatear_fila(
+                                    valores, primera
+                                ),
+                            )
+                        )
+
+                        if primera is None:
+                            primera = valores
+
+            elif shape.has_text_frame:
+                texto = shape.text_frame.text
+
+                if texto.strip():
+                    contexto = (
+                        f"Titulo: {titulo_texto}\n"
+                        if titulo_texto and titulo_texto != texto
+                        else ""
+                    )
+
+                    resultados.append(
+                        (lugar, contexto + texto)
+                    )
+
+    for numero, slide in enumerate(
+        presentacion.slides, start=1
+    ):
+        lugar = f"diapositiva:{numero}"
+
+        titulo = slide.shapes.title
+        titulo_texto = titulo.text if titulo is not None else ""
+
+        if titulo_texto.strip():
+            lugar += f"|titulo:{titulo_texto}"
+
+        recorrer(
+            slide.shapes,
+            lugar,
+            titulo_texto,
+        )
+
+    return resultados
 
 def cargar_fuentes_seguras(
     rutas: list[str | Path],
@@ -427,6 +811,15 @@ def cargar_fuentes_seguras(
 
         elif ext == ".pdf":
             bloques = _leer_pdf(ruta)
+        
+        elif ext == ".csv":
+            bloques = _leer_csv(ruta)
+        elif ext == ".json":
+            bloques = _leer_json(ruta)
+        elif ext == ".docx":
+            bloques = _leer_docx(ruta)
+        elif ext == ".pptx":
+            bloques = _leer_pptx(ruta)
 
         else:
             raise ValueError(

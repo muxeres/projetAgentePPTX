@@ -107,3 +107,90 @@ def guardar_reporte_evaluacion(ruta_salida: str | Path, resultados: list[dict], 
                 f"{r['pregunta']}\n"
             )
     return destino
+
+
+def evaluar_recuperacion_evidencias(
+    evidencias_recuperadas: list[str],
+    evidencias_relevantes: set[str],
+    relevantes_por_diapositiva: dict[int, set[str]],
+    k: int = 5,
+) -> dict:
+    """Evalua un ranking de evidencias padre contra referencias anotadas."""
+    if type(k) is not int or k < 1:
+        raise ValueError("k debe ser un entero positivo.")
+
+    if not evidencias_relevantes:
+        raise ValueError("El caso debe tener evidencias relevantes.")
+
+    for slide_idx, referencias in relevantes_por_diapositiva.items():
+        if type(slide_idx) is not int or slide_idx < 0:
+            raise ValueError("Indice de diapositiva invalido.")
+
+        if not referencias.issubset(evidencias_relevantes):
+            raise ValueError(
+                "Las referencias de la diapositiva deben pertenecer "
+                "al conjunto de evidencias relevantes."
+            )
+
+    unicas = list(dict.fromkeys(evidencias_recuperadas))
+    ranking = unicas[:k]
+    recuperadas = set(ranking)
+    aciertos = recuperadas & evidencias_relevantes
+
+    precision = precision_at_k(ranking, evidencias_relevantes)
+    recall = recall_at_k(ranking, evidencias_relevantes)
+
+    detalle = {}
+    sin_referencia = []
+
+    for slide_idx, referencias in sorted(
+        relevantes_por_diapositiva.items()
+    ):
+        if not referencias:
+            sin_referencia.append(slide_idx)
+            continue
+
+        encontradas = referencias & recuperadas
+
+        detalle[slide_idx] = {
+            "relevantes": len(referencias),
+            "recuperadas": len(encontradas),
+            "recall": round(len(encontradas) / len(referencias), 4),
+            "completa": referencias.issubset(recuperadas),
+            "faltantes": sorted(referencias - recuperadas),
+        }
+
+    n_diapositivas = len(detalle)
+    con_evidencia = sum(d["recuperadas"] > 0 for d in detalle.values())
+    completas = sum(d["completa"] for d in detalle.values())
+
+    return {
+        "k": k,
+        "k_efectivo": len(ranking),
+        "duplicados": len(evidencias_recuperadas) - len(unicas),
+        "evidencias_recuperadas": ranking,
+        "evidencias_faltantes": sorted(evidencias_relevantes - recuperadas),
+        "precision_recuperacion": precision,
+        "precision_at_k_fijo": round(len(aciertos) / k, 4),
+        "recall_recuperacion": recall,
+        "f1_recuperacion": f1_recuperacion(precision, recall),
+        "reciprocal_rank": mrr_at_k(ranking, evidencias_relevantes),
+        "diapositivas_evaluadas": n_diapositivas,
+        "diapositivas_sin_referencia": sin_referencia,
+        "cobertura_parcial": (
+            round(con_evidencia / n_diapositivas, 4)
+            if n_diapositivas else None
+        ),
+        "cobertura_completa": (
+            round(completas / n_diapositivas, 4)
+            if n_diapositivas else None
+        ),
+        "recall_medio_diapositivas": (
+            round(
+                sum(d["recuperadas"] / d["relevantes"] for d in detalle.values())
+                / n_diapositivas, 4
+            )
+            if n_diapositivas else None
+        ),
+        "detalle_diapositivas": detalle,
+    }
