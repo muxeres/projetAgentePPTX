@@ -34,7 +34,7 @@ from src.pptx_writer import aplicar_plan_estricto
 from src.prevencion_prompt_inyection import IntentoDeInyeccionError, detectar_inyeccion
 from src.prompts.banco import PROMPT_P06_MAPEO_ESTRICTO, PROMPT_SISTEMA_ESTRICTO
 
-VERSION_PROMPT_P06 = "v1.0.0"
+VERSION_PROMPT_P06 = "v1.1.0"
 HUELLA_PROMPT_P06 = hashlib.sha256(
     (PROMPT_SISTEMA_ESTRICTO + "\n---\n" + PROMPT_P06_MAPEO_ESTRICTO).encode("utf-8")
 ).hexdigest()[:12]
