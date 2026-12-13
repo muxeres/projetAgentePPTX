@@ -148,6 +148,97 @@ def _nombre_coleccion_rag(coleccion_base: str) -> str:
 
     return f"pptx_rag_{VERSION_INDICE_RAG}_{huella}"
 
+def _planificar_consultas_inventario(
+    idea_central: str,
+    inventario: InventarioPPTX,
+) -> dict[str, list[int]]:
+    """Agrupa consultas lexicas por diapositiva y conserva la consulta global."""
+    consulta_global_normalizada = " ".join(idea_central.split())
+
+    if not consulta_global_normalizada:
+        raise ValueError("La idea central no puede estar vacia.")
+
+    textos_por_diapositiva: dict[int, list[str]] = {}
+
+    for slot in inventario.slots:
+        texto = " ".join(slot.texto_actual.split())
+
+        if texto:
+            textos_por_diapositiva.setdefault(
+                slot.slide_idx, []
+            ).append(texto)
+
+    consultas: dict[str, list[int]] = {idea_central: []}
+
+    for slide_idx in range(inventario.total_diapositivas):
+        textos = dict.fromkeys(
+            textos_por_diapositiva.get(slide_idx, [])
+        )
+
+        consulta = "\n".join(textos)
+
+        if (
+            not consulta
+            or " ".join(consulta.split()) == consulta_global_normalizada
+        ):
+            consulta = idea_central
+
+        consultas.setdefault(consulta, []).append(slide_idx)
+
+    return consultas
+
+def _seleccionar_evidencias_por_cobertura(
+    ranking_global: list[str],
+    rankings_locales: dict[str, list[str]],
+    chunks_por_id: dict[str, Document],
+    k: int,
+) -> list[Document]:
+    """Selecciona evidencias padre sin repetirlas y con cupo global."""
+    if type(k) is not int or k < 1:
+        raise ValueError("k debe ser un entero positivo.")
+
+    for ranking in (ranking_global, *rankings_locales.values()):
+        if any(cid not in chunks_por_id for cid in ranking):
+            raise RuntimeError(
+                "Fragmento fuera del alcance documental."
+            )
+
+    seleccionados: list[Document] = []
+    padres_seleccionados: set[str] = set()
+
+    def agregar(cid: str) -> None:
+        documento = chunks_por_id[cid]
+        padre = documento.metadata["evidencia_id"]
+
+        if padre in padres_seleccionados or len(seleccionados) >= k:
+            return
+
+        seleccionados.append(documento)
+        padres_seleccionados.add(padre)
+
+    cupo_global = (k + 1) // 2
+
+    for cid in ranking_global:
+        agregar(cid)
+
+        if len(seleccionados) >= cupo_global:
+            break
+
+    for ranking in rankings_locales.values():
+        if len(seleccionados) >= k:
+            break
+
+        if ranking:
+            agregar(ranking[0])
+
+    for cid in ranking_global:
+        if len(seleccionados) >= k:
+            break
+
+        agregar(cid)
+
+    return seleccionados
+
 def _construir_contexto_rag(
     documentos: list[Document],
     recuperados: list[Document],

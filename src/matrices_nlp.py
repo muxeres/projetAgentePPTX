@@ -121,34 +121,50 @@ def matriz_coocurrencia_lexica(
     )
 
 
-def recuperar_lexicamente(
-    consulta: str,
+def recuperar_lexicamente_multiple(
+    consultas: list[str],
     documentos: dict[str, str],
     k: int = 5,
-) -> list[tuple[str, float]]:
-    """Ordena documentos autorizados mediante TF-IDF y similitud coseno."""
-    if not isinstance(consulta, str):
-        raise TypeError("La consulta debe ser una cadena.")
+) -> dict[str, list[tuple[str, float]]]:
+    """Recupera multiples consultas reutilizando una matriz TF-IDF."""
+    if not isinstance(consultas, list) or any(
+        not isinstance(consulta, str)
+        for consulta in consultas
+    ):
+        raise TypeError(
+            "Las consultas deben ser una lista de cadenas."
+        )
 
     if type(k) is not int or k < 1:
         raise ValueError("k debe ser un entero positivo.")
 
-    if not documentos or not tokenizar_terminos_rag(consulta):
-        return []
+    resultados_por_consulta: dict[
+        str, list[tuple[str, float]]
+    ] = {
+        consulta: []
+        for consulta in consultas
+    }
+
+    if not documentos or not resultados_por_consulta:
+        return resultados_por_consulta
+
+    consultas_validas = [
+        consulta
+        for consulta in resultados_por_consulta
+        if tokenizar_terminos_rag(consulta)
+    ]
+
+    if not consultas_validas:
+        return resultados_por_consulta
 
     identificadores = [
-        identificador
-        for identificador in sorted(documentos)
-        if tokenizar_terminos_rag(documentos[identificador])
+        cid
+        for cid in sorted(documentos)
+        if tokenizar_terminos_rag(documentos[cid])
     ]
 
     if not identificadores:
-        return []
-
-    textos = [
-        documentos[identificador]
-        for identificador in identificadores
-    ]
+        return resultados_por_consulta
 
     vectorizador = TfidfVectorizer(
         analyzer=normalizar_para_recuperacion,
@@ -156,35 +172,62 @@ def recuperar_lexicamente(
         dtype=np.float64,
     )
 
-    matriz_documentos = vectorizador.fit_transform(textos)
-    matriz_consulta = vectorizador.transform([consulta])
-
-    if matriz_consulta.nnz == 0:
-        return []
-
-    puntuaciones = cosine_similarity(
-        matriz_consulta,
-        matriz_documentos,
-    ).ravel()
-
-    resultados = [
-        (identificador, float(puntuacion))
-        for identificador, puntuacion in zip(
-            identificadores,
-            puntuaciones,
-            strict=True,
-        )
-        if puntuacion > 0.0
-    ]
-
-    resultados.sort(
-        key=lambda resultado: (
-            -resultado[1],
-            resultado[0],
-        )
+    matriz_documentos = vectorizador.fit_transform(
+        [documentos[cid] for cid in identificadores]
     )
 
-    return resultados[:k]
+    matriz_consultas = vectorizador.transform(
+        consultas_validas
+    )
+
+    for indice, consulta in enumerate(consultas_validas):
+        vector_consulta = matriz_consultas[indice:indice + 1]
+
+        if vector_consulta.nnz == 0:
+            continue
+
+        similitudes = cosine_similarity(
+            vector_consulta,
+            matriz_documentos,
+            dense_output=False,
+        ).tocoo()
+
+        ranking = [
+            (identificadores[columna], float(puntuacion))
+            for columna, puntuacion in zip(
+                similitudes.col,
+                similitudes.data,
+                strict=True,
+            )
+            if puntuacion > 0.0
+        ]
+
+        ranking.sort(
+            key=lambda resultado: (
+                -resultado[1],
+                resultado[0],
+            )
+        )
+
+        resultados_por_consulta[consulta] = ranking[:k]
+
+    return resultados_por_consulta
+
+
+def recuperar_lexicamente(
+    consulta: str,
+    documentos: dict[str, str],
+    k: int = 5,
+) -> list[tuple[str, float]]:
+    """Mantiene el contrato original de recuperacion individual."""
+    if not isinstance(consulta, str):
+        raise TypeError("La consulta debe ser una cadena.")
+
+    return recuperar_lexicamente_multiple(
+        consultas=[consulta],
+        documentos=documentos,
+        k=k,
+    )[consulta]
 
 def fusionar_rankings_rrf(
     ranking_vectorial: list[str],
