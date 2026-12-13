@@ -185,3 +185,42 @@ def recuperar_lexicamente(
     )
 
     return resultados[:k]
+
+def fusionar_rankings_rrf(
+    ranking_vectorial: list[str],
+    ranking_lexico: list[str],
+    k: int = 5,
+    constante_rrf: int = 60,
+) -> list[tuple[str, float]]:
+    """Combina rankings mediante Reciprocal Rank Fusion."""
+    if type(k) is not int or k < 1:
+        raise ValueError("k debe ser un entero positivo.")
+
+    if type(constante_rrf) is not int or constante_rrf < 1:
+        raise ValueError(
+            "constante_rrf debe ser un entero positivo."
+        )
+
+    puntuaciones: dict[str, float] = {}
+
+    for ranking in (ranking_vectorial, ranking_lexico):
+        if len(ranking) != len(set(ranking)):
+            raise ValueError(
+                "El ranking contiene identificadores duplicados."
+            )
+
+        for posicion, identificador in enumerate(ranking, start=1):
+            puntuaciones[identificador] = (
+                puntuaciones.get(identificador, 0.0)
+                + 1.0 / (constante_rrf + posicion)
+            )
+
+    resultados = sorted(
+        puntuaciones.items(),
+        key=lambda resultado: (
+            -resultado[1],
+            resultado[0],
+        ),
+    )
+
+    return resultados[:k]

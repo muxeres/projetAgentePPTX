@@ -24,6 +24,10 @@ from src.observabilidad_rag import (
     medir_etapa,
     trace_id_var,
 )
+from src.matrices_nlp import (
+    recuperar_lexicamente,
+    fusionar_rankings_rrf,
+)
 from src.pptx_inspector import inspeccionar_plantilla
 from src.pptx_writer import aplicar_plan_estricto
 from src.prevencion_prompt_inyection import IntentoDeInyeccionError, detectar_inyeccion
@@ -293,48 +297,84 @@ def nodo_ingesta_e_inventario(estado: EstadoEnsamblaje) -> EstadoEnsamblaje:
                 else "indice_actualizado"
             )
 
+    k_candidatos = min(k, len(ids))
+
+    with medir_etapa(tiempos, "recuperacion_vectorial"):
         retriever = vs.as_retriever(
             search_kwargs={
-                "k": min(k, len(ids)),
+                "k": k_candidatos,
                 "filter": {
                     "chunk_id": {
                         "$in": ids,
-                    }
+                    },
                 },
             }
         )
 
-        resultados_rag = retriever.invoke(
+        documentos_vectoriales = retriever.invoke(
             estado["idea_central"],
             config={
-                "callbacks": [HandlerDeTrazabilidad()]
+                "callbacks": [HandlerDeTrazabilidad()],
             },
         )
 
-        recuperados: list[Document] = []
+        ranking_vectorial: list[str] = []
 
-        for documento in resultados_rag:
+        for documento in documentos_vectoriales:
             cid = documento.metadata.get("chunk_id")
 
-            if cid not in ids_activos:
+            if cid not in chunks_por_id:
                 raise RuntimeError(
-                    "RAG devolvio una evidencia "
-                    "fuera del alcance autorizado."
+                    "Fragmento vectorial fuera del alcance documental."
                 )
 
             original = chunks_por_id[cid]
 
             if documento.page_content != original.page_content:
                 raise RuntimeError(
-                    "Inconsistencia entre la evidencia "
-                    "indexada y la fuente actual."
+                    "Inconsistencia en la integridad del fragmento."
                 )
 
-            recuperados.append(original)
+            ranking_vectorial.append(cid)
+
+    with medir_etapa(tiempos, "recuperacion_lexica"):
+        corpus_lexico = {
+            cid: documento.page_content
+            for cid, documento in chunks_por_id.items()
+        }
+
+        resultados_lexicos = recuperar_lexicamente(
+            consulta=estado["idea_central"],
+            documentos=corpus_lexico,
+            k=k_candidatos,
+        )
+
+        ranking_lexico = [
+            cid
+            for cid, _ in resultados_lexicos
+        ]
+
+        if any(cid not in chunks_por_id for cid in ranking_lexico):
+            raise RuntimeError(
+                "Fragmento lexico fuera del alcance documental."
+            )
+
+    with medir_etapa(tiempos, "fusion_rrf"):
+        ranking_fusionado = fusionar_rankings_rrf(
+            ranking_vectorial=ranking_vectorial,
+            ranking_lexico=ranking_lexico,
+            k=k,
+            constante_rrf=60,
+        )
+
+        recuperados = [
+            chunks_por_id[cid]
+            for cid, _ in ranking_fusionado
+        ]
 
         if not recuperados:
             raise ValueError(
-                "No se recuperaron evidencias validas."
+                "No se recuperaron evidencias documentales validas."
             )
         with medir_etapa(tiempos, "reconstruccion_contexto_rag"):
             contexto_rag, citas = _construir_contexto_rag(
