@@ -1,6 +1,6 @@
 # Matriz de riesgos - Store Template Pilot
 
-Huella: `b939433a1655`
+Huella: `395a81546a68`
 
 Escala: probabilidad e impacto entre 1 y 5.
 Las puntuaciones son estimaciones tecnicas.
@@ -59,6 +59,7 @@ Los estados declarados requieren verificacion ejecutable.
   - `tests/test_matrices_y_rag.py::test_groundedness_determinista`
   - `tests/test_indexacion_rag.py::test_contexto_rag_rechaza_evidencia_ajena`
 - L-03: La evaluacion lexica no garantiza veracidad semantica.
+- L-08: La metrica lexica no distingue relaciones semanticas invertidas.
 
 ## R-04 - Omitir supervision ante bloqueos declarados
 

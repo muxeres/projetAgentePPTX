@@ -31,6 +31,7 @@ LIMITACIONES = {
     "L-05": "La normalizacion linguistica no comprende todas las ambiguedades.",
     "L-06": "La evaluacion del clasificador no garantiza generalizacion.",
     "L-07": "La API no dispone de aislamiento multiusuario ni analisis antivirus.",
+    "L-08": "La metrica lexica no distingue relaciones semanticas invertidas.",
 }
 
 
@@ -104,7 +105,7 @@ RIESGOS = (
                 "test_contexto_rag_rechaza_evidencia_ajena",
             ),
         ),
-        limites=("L-03",),
+        limites=("L-03", "L-08"),
         supervision=(
             "Usuario responsable",
             "Antes de utilizar cada presentacion",
