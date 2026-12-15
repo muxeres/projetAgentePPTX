@@ -113,3 +113,32 @@ pytest -v
 docs/matriz_riesgos_y_personalizacion.md: matriz de riesgos propia (7 riesgos conectados a puntos concretos de supervisión), evidencia de corrida real y matriz de puntaje ponderado justificando RAG + Prompts Versionados frente a Fine-Tuning y PEFT.
 
 Reportes NLP offline: ejecuta python -m scripts.generar_reporte_nlp para regenerar métricas del clasificador de intenciones, matriz de similitud coseno y mapa de coocurrencia léxica en outputs/evaluacion/.
+
+
+## Decisiones tecnicas
+
+Detalle completo: [Decisiones de arquitectura](docs/decisiones.md).
+
+- D-01: Recuperacion hibrida RAG.
+- D-02: Ensamblaje determinista PPTX.
+- D-03: Seguridad mediante controles en capas.
+- D-04: Supervision humana con LangGraph.
+- D-05: Contratos y autorizacion FastAPI.
+- D-06: Procesamiento linguistico bilingue.
+- D-07: Observabilidad y control del contexto.
+
+## Limitaciones conocidas
+
+Detalle completo: [Registro de limitaciones](docs/limitaciones.md).
+
+- LIM-01: Cobertura limitada del detector de prompt injection.
+- LIM-02: Fidelidad visual no garantizada absolutamente.
+- LIM-03: Veracidad semantica no certificada.
+- LIM-04: Presupuesto monetario no garantizado.
+- LIM-05: Ambiguedades linguisticas.
+- LIM-06: Generalizacion limitada del clasificador.
+- LIM-07: Sin aislamiento multiusuario ni antivirus.
+- LIM-08: Relaciones semanticas invertidas.
+
+La [matriz de riesgos](docs/matriz_riesgos.md) vincula
+las limitaciones con sus controles y evidencias ejecutables.

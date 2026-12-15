@@ -6,11 +6,10 @@ import re
 import secrets
 from threading import Lock
 import uuid
-
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-
+from src.prevencion_prompt_inyection import IntentoDeInyeccionError
 from api.archivos import TrabajoArchivos, crear_trabajo, obtener_trabajo
 from api.errores import registrar
 from api.esquemas import (
@@ -27,7 +26,7 @@ from src.grafo_ensamblador import (
     construir_grafo_ensamblador,
     reanudar_supervision_por_thread,
 )
-from src.observabilidad_rag import trace_id_var
+from src.observabilidad_rag import trace_id_var, logger_rag
 from src.prevencion_prompt_inyection import IntentoDeInyeccionError
 
 RUTA_DATASET_INTENCIONES = Path("data/dataset_intenciones.csv")
@@ -192,6 +191,19 @@ def _procesar_trabajo(
             respuesta.estado,
         )
 
+        logger_rag.info(
+            "resultado_ensamblaje",
+            extra={
+                "extra_data": {
+                    "id_trabajo": trabajo.id_trabajo,
+                    "estado": respuesta.estado,
+                    "cobertura_pct": respuesta.cobertura_pct,
+                    "descartados_seguridad": respuesta.descartados_seguridad,
+                    "http_status": 200,
+                }
+            },
+        )
+
         return respuesta
 
     except IntentoDeInyeccionError as exc:
@@ -199,8 +211,23 @@ def _procesar_trabajo(
             request, trabajo.id_trabajo, "ERROR"
         )
 
+        logger_rag.warning(
+            "prompt_injection_bloqueada",
+            extra={
+                "extra_data": {
+                    "id_trabajo": trabajo.id_trabajo,
+                    "estado": "BLOQUEADO",
+                    "http_status": 400,
+                }
+            },
+        )
+
         raise HTTPException(
-            400, "Solicitud bloqueada por seguridad."
+            status_code=400,
+            detail=(
+                "Solicitud no permitida. Se ha detectado una posible "
+                "inyeccion de prompt. El ensamblaje ha sido detenido."
+            ),
         ) from exc
 
     except ValueError as exc:
@@ -227,8 +254,6 @@ def _procesar_trabajo(
 
     finally:
         trace_id_var.reset(token)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.grafo = construir_grafo_ensamblador()

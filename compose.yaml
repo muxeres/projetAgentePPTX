@@ -1,0 +1,28 @@
+services:
+  api:
+    image: stp-api:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      TEMPLATE_PILOT_API_KEY: ${TEMPLATE_PILOT_API_KEY:?Clave requerida}
+      TEMPLATE_PILOT_RUTAS_LOCALES: "0"
+    volumes:
+      - ./chroma_db:/app/chroma_db
+      - ./logs:/app/logs
+      - ./outputs:/app/outputs
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      TEMPLATE_PILOT_API_KEY: ${TEMPLATE_PILOT_API_KEY:?Clave requerida}
+      NGINX_ENVSUBST_FILTER: "^TEMPLATE_PILOT_API_KEY$"
+    ports:
+      - "127.0.0.1:8081:80"
+    depends_on:
+      api:
+        condition: service_healthy
